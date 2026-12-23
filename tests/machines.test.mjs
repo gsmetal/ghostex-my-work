@@ -268,7 +268,7 @@ test("все удалённые сессии в списке: ждущая, ра
   mock.sessions = [{ session: "P1:Gwork", projectId: "P1", sessionId: "Gwork", title: "Местная", role: "session", activity: "working", lifecycleState: "running", pendingQuestionCount: 0, lastActiveAt: "2026-01-10T09:00:00Z", work: null }];
   await app.refreshSessions();
   assert.equal(block("waiting").title, "Ждут вашего ответа (2)");
-  assert.deepEqual(block("waiting").items.map(({ title, dot, trailing }) => [title, dot, trailing]), [["Сессия: Проверка сборки", "red", "build-01 · ждёт одобрения"], ["Координатор: Главный", "blue", "build-01 · ждёт ответа"]]);
+  assert.deepEqual(block("waiting").items.map(({ title, dot, trailing }) => [title, dot, trailing]), [["Сессия app: Проверка сборки", "red", "build-01 · ждёт одобрения"], ["Координатор app: Главный", "blue", "build-01 · ждёт ответа"]]);
   assert.deepEqual(block("agents").items.map(({ id, trailing, session }) => [id, trailing, session]), [["s-S0h-Gwork", "build-01 · app", undefined], ["s-Gwork", "Проект без названия", "P1:Gwork"]]);
   assert.deepEqual(block("idle").items, [
     { id: "in-S0h-P1", icon: "folder", title: "app", trailing: "build-01" },
