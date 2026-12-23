@@ -113,15 +113,11 @@ function takenBy(item, state) {
 /**
  * The shape says whose MR it is, the colour what is with it, the triangle that it has a session, and a
  * pale shape that the session sleeps. Not the row's `dot`: Ghostex draws it in the icon's place, and it
- * looks the same as the live dot of a session.
+ * looks the same as the live dot of a session. Nor a built-in icon for grey: Ghostex draws those almost white.
  */
 function iconOf(item, state) {
-  const color = colorOf(item);
   const taken = takenBy(item, state);
-  const kind = item.kind === "review" ? "review" : "own";
-  if (taken) return `icons/${kind}-${color ?? "gray"}-${taken}.svg`;
-  if (color) return `icons/${kind}-${color}.svg`;
-  return kind === "review" ? "eye" : "git-pull-request";
+  return `icons/${item.kind === "review" ? "review" : "own"}-${colorOf(item) ?? "gray"}${taken ? `-${taken}` : ""}.svg`;
 }
 
 const SESSION_STATE = { working: "работает", finished: "закончила ход", idle: "простаивает", asleep: "спит" };

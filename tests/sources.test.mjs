@@ -205,8 +205,7 @@ test("значок: метка у MR с сессией, бледный, когд
   for (const extra of [{ activity: "working" }, { activity: "attention" }, {}, { awaitingAnswer: true }]) assert.equal(icon({ sessions: [session("G1", extra)] }), "review-blue-session");
   assert.equal(icon({ sessions: [session("G1", asleep)] }), "review-blue-asleep");
   assert.equal(icon({ sessions: [session("G1", asleep), session("G2")] }), "review-blue-session");
-  // Grey has files of its own only with the mark.
-  assert.deepEqual([icon({ own: true, draft: true }), icon({ own: true, draft: true, sessions: [session("G1", asleep)] })], ["git-pull-request", "own-gray-asleep"]);
+  assert.deepEqual([icon({ own: true, draft: true }), icon({ own: true, draft: true, sessions: [session("G1", asleep)] })], ["own-gray", "own-gray-asleep"]);
   assert.equal(icon({ hidden: new Map([[url, { mode: "forever" }]]), sessions: [session("G1", asleep)] }), "review-blue-asleep");
 
   const start = (extra) => ({ starts: new Map([[url, { at: START, ...extra }]]) });
@@ -226,8 +225,8 @@ test("значок: метка у MR с сессией, бледный, когд
   assert.deepEqual([icon({ machines: machine(null) }), icon({ machines: machine("нет связи") })], ["review-blue-session", "review-blue-asleep"]);
 });
 
-test("для каждого цвета есть значок с меткой и бледный", () => {
-  const files = ["review", "own"].flatMap((kind) => ["red", "yellow", "blue", "green", "gray"].flatMap((color) => ["session", "asleep"].map((mark) => `icons/${kind}-${color}-${mark}.svg`)));
+test("для каждого цвета есть значок без метки, с меткой и бледный", () => {
+  const files = ["review", "own"].flatMap((kind) => ["red", "yellow", "blue", "green", "gray"].flatMap((color) => ["", "-session", "-asleep"].map((mark) => `icons/${kind}-${color}${mark}.svg`)));
   assert.deepEqual(files.filter((file) => !existsSync(new URL(`../${file}`, import.meta.url))), []);
 });
 
