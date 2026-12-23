@@ -49,6 +49,9 @@ export function createGhostex({ url = process.env.GHOSTEX_API_URL, token = proce
   };
 }
 
+/** The name in the manifest: the id of this extension and of its side panel view. */
+export const EXTENSION = "ghostex-my-work";
+
 export const normalizeUrl = (url) => url.replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
 
 const cli = async (args, timeout = 15_000) => JSON.parse(await run("ghostex", [...args, "--json"], { timeout }));
@@ -106,9 +109,15 @@ export async function sendToCoordinator({ computer, projectId, title, task }, ti
   }
 }
 
-/** The other computers Ghostex is connected to now. */
-export const listComputers = async () => (await cli(["computers"])).computers ?? [];
+/** This computer and the others Ghostex is connected to now. */
+export async function listComputers() {
+  const { thisComputer, computers = [] } = await cli(["computers"]);
+  return { thisComputer, computers };
+}
 export const listInventory = (computer) => cli(["sessions", "--computer", computer, "--full"]);
+
+/** Writes one of this extension's own settings: its token may only read them. Quoted, or "42" would become a number. */
+export const saveSetting = (name, value) => cli(["extensions", "state", EXTENSION, "--set", `preferences.${name}=${JSON.stringify(value)}`]);
 
 /** Brings Ghostex forward with a session of another computer: `focusSession` knows only this one's. */
 export const openSession = (ref) => run("ghostex", [`ghostex://session/${ref}`], { timeout: 15_000 });

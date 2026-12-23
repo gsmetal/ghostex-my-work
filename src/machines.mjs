@@ -71,20 +71,24 @@ const reasonOf = (error) => (error.timedOut || /connect/i.test(error.message) ? 
 
 /**
  * Reads every connected computer. One that doesn't answer or has left the list keeps its last data and
- * gets an `error`; one whose Agent access is off is left out. `log.change` gets each failure once.
+ * gets an `error`; one whose Agent access is off is left out of `machines`. `network` says what the list
+ * itself was: this computer and those left out, or `failed` while it was never read. `log.change` gets
+ * each failure once.
  */
 export function createMachines({ computers = listComputers, inventory = listInventory, log, now = Date.now }) {
-  return async function readMachines(previous = []) {
+  return async function readMachines(previous = [], network = null) {
     let listed;
+    let self;
     try {
-      listed = await computers();
+      ({ computers: listed, thisComputer: self } = await computers());
       log.change("Другие компьютеры", null);
     } catch (error) {
       log.change("Другие компьютеры", `список не прочитан: ${error.message}`);
-      return previous;
+      return { machines: previous, network: network ?? { failed: true } };
     }
+    const isOpen = ({ agentAccess, waitingForApproval }) => agentAccess && !waitingForApproval;
     const read = await Promise.all(
-      listed.filter(({ agentAccess, waitingForApproval }) => agentAccess && !waitingForApproval).map(async (computer) => {
+      listed.filter(isOpen).map(async (computer) => {
         const { serverId: id, name } = computer;
         try {
           const machine = { ...toMachine(computer, await inventory(id)), okAt: now(), error: null };
@@ -98,8 +102,53 @@ export function createMachines({ computers = listComputers, inventory = listInve
     );
     // Ghostex lists only the computers it is connected to now.
     const gone = previous.filter(({ id }) => !listed.some(({ serverId }) => serverId === id)).map((machine) => ({ ...machine, error: NO_CONNECTION }));
-    return [...read, ...gone].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return {
+      machines: [...read, ...gone].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+      network: {
+        self: self && { id: self.serverId, name: self.name || self.serverId },
+        closed: listed.filter((computer) => !isOpen(computer)).map(({ serverId: id, name, waitingForApproval }) => ({ id, name: name || id, waits: Boolean(waitingForApproval) })),
+      },
+    };
   };
+}
+
+const fold = (text) => String(text ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** The computers the setting may name. An id counts before a name: a name may be there twice. */
+function computersNamed(wanted, { machines = [], network }) {
+  const all = [...(network?.self ? [{ ...network.self, self: true }] : []), ...machines, ...(network?.closed ?? []).map((computer) => ({ ...computer, closed: true }))];
+  const exact = all.find(({ id }) => id === wanted.trim());
+  return exact ? [exact] : all.filter(({ id, name }) => [id, name].some((value) => fold(value) === fold(wanted)));
+}
+
+/**
+ * Where new sessions go by the setting: null for this computer, else `name` with the `machine`, or with
+ * a `problem` that keeps it from being used. With neither, the computers are not read yet.
+ */
+export function targetOf(state) {
+  const { defaultMachine: wanted = "", network, canCreate } = state;
+  if (!wanted) return null;
+  const refuse = (problem, short, hint, name = wanted) => ({ name, problem, short, hint });
+  if (!canCreate) return refuse("Другие компьютеры недоступны", "нет разрешений", "Нужны разрешения Ghostex CLI и System commands");
+  if (!network) return { name: wanted };
+  if (network.failed) return refuse("Список компьютеров не прочитан", "список не прочитан", "Подробности в журнале");
+  const [found, ...others] = computersNamed(wanted, state);
+  if (!found) return refuse(`Компьютер ${wanted} не найден`, "не найден", "Среди подключённых его нет: проверьте связь и имя или выберите другой внизу панели");
+  if (others.length > 0) return refuse(`Имя ${wanted} у нескольких компьютеров`, "имя не одно", `Выберите нужный внизу панели или укажите ID: ${[found, ...others].map(({ id }) => id).join(", ")}`);
+  if (found.self) return null;
+  const { name, error } = found;
+  if (found.closed) return found.waits ? refuse(`${name} ждёт одобрения`, "ждёт одобрения", "Одобрите связь с ним в Ghostex", name) : refuse(`Для ${name} выключен Agent access`, "нет доступа", "Включить: Settings > Devices", name);
+  // Such a computer has a row of its own about the error.
+  if (error) return { ...refuse(error === NO_CONNECTION ? `Нет связи с ${name}` : `${name}: ${error}`, error, "", name), machine: found };
+  return { name, machine: found };
+}
+
+/** What to write into the setting for this computer: its name, or its id where the name is not enough. */
+export function settingFor(id, state) {
+  const machine = machineById(state, id);
+  if (!machine) return undefined;
+  const [found, ...others] = computersNamed(machine.name, state);
+  return found.id === id && others.length === 0 ? machine.name.trim() : id;
 }
 
 const isCoordinator = ({ role, lifecycleState }) => role === "coordinator" && lifecycleState !== "stopped";

@@ -1,5 +1,6 @@
 // Sessions and starts on other computers, with a fake `ghostex` that keeps their projects in a file.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import { createApp, readPreferences } from "../src/app.mjs";
 import { createGhostex } from "../src/ghostex.mjs";
 import { createHanded } from "../src/handed.mjs";
 import { createHidden } from "../src/hidden.mjs";
-import { cloneUrl, createMachines, folderFor, machineIdOf, placeFor } from "../src/machines.mjs";
+import { cloneUrl, createMachines, folderFor, machineIdOf, placeFor, settingFor, targetOf } from "../src/machines.mjs";
 import { startMock } from "./mock-ghostex.mjs";
 
 const MINUTE = 60_000;
@@ -53,6 +54,12 @@ if (args[0] === "computers") {
   const session = world.inventory[id].sessions.find((row) => row.projectId === value("--project-id") && row.coordinatorRole === "coordinator");
   const globalRef = [id, session.projectId, session.sessionId].join(":");
   answer({ status: "pending", queuedReason: world.mode === "asks" ? "waitingForAnswer" : undefined, recipient: { globalRef }, mainCoordinator: { globalRef } });
+} else if (name === "extensions state") {
+  if (world.mode === "readonly") fail("The settings can't be written.");
+  const [, key, text] = /^preferences\\.(\\w+)=(.*)$/.exec(value("--set"));
+  const file = dir + "/preferences.json";
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), [key]: JSON.parse(text) }));
+  answer({ extension: { id: args[2] } });
 } else fail("unexpected call");
 `, { mode: 0o755 });
 process.env.PATH = bin;
@@ -78,7 +85,11 @@ async function setup({ sessions = [boss], projects = PROJECTS, computers = COMPU
   await change({});
   const calls = async (name = "") => (await readFile(join(dir, "calls"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((args) => args.join(" ").startsWith(name));
   const clock = { now: START };
-  const mock = await startMock({ sessions: [], preferences, granted });
+  const mock = await startMock({ sessions: [], granted });
+  // The settings live in Ghostex: the fake CLI writes them and the API reads them.
+  const settings = join(dir, "preferences.json");
+  await writeFile(settings, JSON.stringify(preferences));
+  Object.defineProperty(mock, "preferences", { get: () => JSON.parse(readFileSync(settings, "utf8")) });
   const ghostex = createGhostex({ url: mock.url, token: "mock-token" });
   const logged = [];
   const log = Object.assign((line) => logged.push(line), { change: () => {} });
@@ -325,6 +336,129 @@ test("пока там идёт работа, компьютер читается
     return after - before;
   };
   assert.deepEqual([await reads([thread]), await reads([boss])], [3, 0]);
+});
+
+const TWO = { computers: [...COMPUTERS, { name: "alpha", serverId: "S0k", agentAccess: true }], inventory: { S0h: { projects: PROJECTS, sessions: [boss] }, S0k: { projects: [], sessions: [] } } };
+const LOCAL = "На этом компьютере: создать проект и сделать ребейз";
+const block = (id, panel) => panel.at(-1).blocks.find((item) => item.id === id);
+const picks = (panel) => block("machine", panel).items.map(({ title, trailing, action }) => [title, trailing, action?.extension.data]);
+
+test("машина из настроек первая в меню обеих поверхностей, местный запуск подписан; пустая настройка ничего не меняет", async () => {
+  for (const defaultMachine of ["build-01", "  BUILD-01 ", "S0h", "s0h"]) {
+    const { row, mock, close } = await setup({ ...TWO, preferences: { defaultMachine } });
+    assert.deepEqual(titles(row("mr-2")), [REBASE, LOCAL, "На alpha: ребейз"]);
+    assert.deepEqual(titles(row("top-mr-2")), titles(row("mr-2")));
+    const side = mock.sidePanels.at(-1).blocks.flatMap(({ items = [] }) => items).find(({ id }) => id === "mr-2");
+    assert.deepEqual(titles(side), titles(row("mr-2")));
+    // A click on the row itself starts nothing.
+    assert.deepEqual(row("mr-2").action, { openUrl: url("team/app", 2) });
+    assert.equal(block("machine", mock.panels).title, "Где запускать: build-01");
+    assert.deepEqual([block("problems", mock.panels), mock.refused], [undefined, []]);
+    await close();
+  }
+  // Empty, and this computer by its own name or id, as on the other computer with the same setting.
+  for (const defaultMachine of [undefined, "", "Ноутбук", "S0n"]) {
+    const { row, mock, close } = await setup({ ...TWO, preferences: { defaultMachine } });
+    assert.deepEqual(titles(row("mr-2")), ["Создать проект и сделать ребейз", "На alpha: ребейз", REBASE]);
+    assert.equal(block("machine", mock.panels).title, "Где запускать: этот компьютер");
+    assert.deepEqual([block("problems", mock.panels), mock.refused], [undefined, []]);
+    await close();
+  }
+});
+
+test("выбор в панели пишется в настройку Ghostex и переставляет меню", async () => {
+  const { app, mock, calls, row, until, change, logged, close } = await setup(TWO);
+  const choose = (title) => mock.act(block("machine", mock.panels).items.find((item) => item.title === title).action);
+  assert.deepEqual([block("machine", mock.panels).folded, picks(mock.panels)], [true, [["Этот компьютер", "выбран", undefined], ["alpha", undefined, "S0k"], ["build-01", undefined, "S0h"]]]);
+  choose("build-01");
+  await until(() => titles(row("mr-2"))[0] === REBASE);
+  assert.deepEqual((await calls("extensions")).at(-1), ["extensions", "state", "ghostex-my-work", "--set", 'preferences.defaultMachine="build-01"', "--json"]);
+  assert.equal(mock.preferences.defaultMachine, "build-01");
+  assert.deepEqual(picks(mock.panels), [["Этот компьютер", undefined, "here"], ["alpha", undefined, "S0k"], ["build-01", "выбран", undefined]]);
+  await change({ mode: "readonly" });
+  choose("alpha");
+  await until(() => row("pick-failed"));
+  assert.deepEqual([row("pick-failed").title, titles(row("mr-2"))[0], mock.preferences.defaultMachine], ["Выбор не сохранён", REBASE, "build-01"]);
+  await change({ mode: "" });
+  choose("Этот компьютер");
+  await until(() => !row("pick-failed") && titles(row("mr-2"))[0] === "Создать проект и сделать ребейз");
+  assert.equal(mock.preferences.defaultMachine, "");
+  const before = (await calls("extensions")).length;
+  await app.onEvent({ type: "panelAction", name: "set-machine", data: "S0other" });
+  assert.deepEqual([(await calls("extensions")).length, logged.at(-1)], [before, "Где запускать: щелчок пропущен, такого компьютера нет"]);
+  await close();
+});
+
+test("выбранная машина недоступна: сказано в меню и в панели, местный запуск только отдельным пунктом", async () => {
+  const { app, mock, change, row, until, calls, close } = await setup({ ...TWO, preferences: { defaultMachine: "build-01" } });
+  await change({ down: "S0h" });
+  await app.refreshMachines();
+  const CHECK = "Нет связи с build-01: проверить ещё раз";
+  assert.deepEqual(titles(row("mr-2")), [CHECK, LOCAL, "На alpha: ребейз"]);
+  assert.equal(block("machine", mock.panels).title, "Где запускать: build-01 (нет связи)");
+  assert.deepEqual(picks(mock.panels).at(-1), ["build-01", "выбран · нет связи", undefined]);
+  // One row about it, not two.
+  assert.deepEqual(block("problems", mock.panels).items.map(({ title }) => title), ["build-01: нет связи"]);
+  await change({ down: null });
+  mock.tap("mr-2", CHECK);
+  await until(() => titles(row("mr-2"))[0] === REBASE);
+  assert.deepEqual([await calls("coordinator"), await calls("agents")], [[], []]);
+  await close();
+});
+
+test("машины из настроек нет среди подключённых: причина названа, выбор можно сбросить", async () => {
+  const seen = async (options) => {
+    const { row, mock, close } = await setup(options);
+    const problem = row("default-machine-problem");
+    const result = [titles(row("mr-2")).slice(0, 2), problem.title, block("machine", mock.panels)?.title, block("machine", mock.panels)?.items[0].action?.extension.data];
+    assert.deepEqual(mock.refused, []);
+    await close();
+    return result;
+  };
+  const preferences = { defaultMachine: "build-1" };
+  assert.deepEqual([
+    await seen({ ...TWO, preferences }),
+    await seen({ computers: [], preferences }),
+    await seen({ ...TWO, computers: [...COMPUTERS, { name: "Build-1", serverId: "S0z", agentAccess: false }], preferences }),
+    await seen({ ...TWO, computers: [...COMPUTERS, { name: "build-1", serverId: "S0k", agentAccess: true }, { name: "BUILD-1", serverId: "S0z", agentAccess: false }], preferences }),
+  ], [
+    [["Компьютер build-1 не найден: проверить ещё раз", LOCAL], "Компьютер build-1 не найден", "Где запускать: build-1 (не найден)", "here"],
+    [["Компьютер build-1 не найден: проверить ещё раз", LOCAL], "Компьютер build-1 не найден", "Где запускать: build-1 (не найден)", "here"],
+    [["Для Build-1 выключен Agent access: проверить ещё раз", LOCAL], "Для Build-1 выключен Agent access", "Где запускать: Build-1 (нет доступа)", "here"],
+    [["Имя build-1 у нескольких компьютеров: проверить ещё раз", LOCAL], "Имя build-1 у нескольких компьютеров", "Где запускать: build-1 (имя не одно)", "here"],
+  ]);
+});
+
+test("в меню не больше 12 пунктов, и выбранная машина не выпадает из него", async () => {
+  const many = Array.from({ length: 9 }, (_, i) => ({ name: `build-0${i + 1}`, serverId: `S${i + 1}x`, agentAccess: true }));
+  const inventory = Object.fromEntries(many.map(({ serverId }) => [serverId, { projects: PROJECTS, sessions: [boss] }]));
+  const { app, mock, row, until, clock, change, close } = await setup({ computers: many, inventory, preferences: { defaultMachine: "build-09" } });
+  assert.equal(titles(row("mr-2"))[0], "На build-09: ребейз");
+  mock.tap("mr-2", "На build-09: ребейз");
+  await until(() => row("mr-2").badge === "запущено");
+  clock.now += 4 * MINUTE;
+  await change({ down: "S9x" });
+  await app.refreshMachines();
+  assert.equal(titles(row("mr-2"))[0], "Нет связи с build-09: проверить ещё раз");
+  assert.ok(row("mr-2").menu.length <= 12);
+  assert.deepEqual(mock.refused, []);
+  await close();
+});
+
+test("настройка машины: пока компьютеры не прочитаны, без ошибки; при двойном имени пишется ID", () => {
+  const machine = (id, name) => ({ id, name, error: null });
+  const state = (defaultMachine, more) => ({ defaultMachine, canCreate: true, network: { self: { id: "S0n", name: "laptop" }, closed: [] }, machines: [machine("S0h", "build-01")], ...more });
+  assert.equal(targetOf(state("")), null);
+  assert.equal(targetOf(state("LAPTOP")), null);
+  assert.deepEqual(targetOf(state("build-01", { network: null })), { name: "build-01" });
+  assert.equal(targetOf(state("build-01", { network: { failed: true }, machines: [] })).problem, "Список компьютеров не прочитан");
+  assert.equal(targetOf(state("build-01", { canCreate: false })).problem, "Другие компьютеры недоступны");
+  assert.equal(settingFor("S0h", state("")), "build-01");
+  const twins = state("", { machines: [machine("S0h", "laptop"), machine("S0k", "S0h")] });
+  assert.deepEqual([settingFor("S0h", twins), settingFor("S0k", twins), settingFor("S0x", twins)], ["S0h", "S0k", undefined]);
+  // The id written for a twin finds that very computer.
+  assert.equal(targetOf({ ...twins, defaultMachine: "S0h" }).machine.name, "laptop");
+  assert.deepEqual([" build-01 ", undefined, 42].map((defaultMachine) => readPreferences({ defaultMachine }).defaultMachine), ["build-01", "", "42"]);
 });
 
 test("место для MR: проект с координатором важнее, папка рядом с остальными, адрес клонирования как у соседей", () => {

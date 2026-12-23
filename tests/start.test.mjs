@@ -166,7 +166,7 @@ async function setup(folder, { mode = "", own = [mr(2), mr(3)], checkouts = loca
     hidden: createHidden({ dir }),
     handed: createHanded({ dir, now: () => clock.now }),
     checkouts,
-    readMachines: async () => [],
+    readMachines: async () => ({ machines: [], network: null }),
     now: () => clock.now,
     hold: 250,
   });

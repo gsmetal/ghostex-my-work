@@ -1,16 +1,16 @@
 // Keeps the state of every source, polls them and publishes the panel when it changed.
 import { homedir } from "node:os";
 import { createCheckouts } from "./checkouts.mjs";
-import { createCoordinator, linkSession, mainCoordinator, normalizeUrl, notify, openSession, readSessionLinks, sendToCoordinator, startThread } from "./ghostex.mjs";
+import { createCoordinator, linkSession, mainCoordinator, normalizeUrl, notify, openSession, readSessionLinks, saveSetting, sendToCoordinator, startThread } from "./ghostex.mjs";
 import { createHanded } from "./handed.mjs";
 import { createHidden } from "./hidden.mjs";
-import { allSessions, cloneUrl, coordinatorIn, createMachines, machineById, machineIdOf, placeFor } from "./machines.mjs";
-import { HIDE_ACTIONS, hasCoordinator, isStarted, isStarting, offerOf, refOf, renderPanels, startStatus, workOf } from "./panel.mjs";
+import { allSessions, cloneUrl, coordinatorIn, createMachines, machineById, machineIdOf, placeFor, settingFor } from "./machines.mjs";
+import { HIDE_ACTIONS, THIS_COMPUTER, hasCoordinator, isStarted, isStarting, offerOf, refOf, renderPanels, startStatus, workOf } from "./panel.mjs";
 import { createRepos, pageRepo, projectFor } from "./repos.mjs";
 import { failure, isNetworkFailure, shortReason } from "./run.mjs";
 import { sessionStatus } from "./work.mjs";
 
-const DEFAULTS = { gitlabHost: "gitlab.com", gitlabMinutes: 1.5, github: true, checkoutFolders: "~/projects", remoteFolder: "" };
+const DEFAULTS = { gitlabHost: "gitlab.com", gitlabMinutes: 1.5, github: true, checkoutFolders: "~/projects", remoteFolder: "", defaultMachine: "" };
 const LINKS_MS = 3 * 60_000;
 const SESSIONS_DELAY_MS = 2000;
 // Other computers send no events. While work goes on there, or has just been sent, they are read this often.
@@ -45,6 +45,7 @@ export function readPreferences(preferences = {}) {
     github: String(preferences.github ?? DEFAULTS.github) !== "false",
     checkoutFolders: folders.length > 0 ? folders : readFolders(DEFAULTS.checkoutFolders),
     remoteFolder: /^~?\/[^,\n]+$/.test(remoteFolder) ? remoteFolder : DEFAULTS.remoteFolder,
+    defaultMachine: String(preferences.defaultMachine ?? DEFAULTS.defaultMachine).trim(),
   };
 }
 
@@ -54,7 +55,7 @@ const POLLED = new Set(["gitlab", "github"]);
 
 export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRepos = createRepos(), now = Date.now, hidden = createHidden({ log, now }), handed = createHanded({ log, now }), checkouts = createCheckouts(), readMachines = createMachines({ log, now }), hold = HOLD_MS }) {
   // `starts`: normalized MR address -> { running: "project" | "thread" | "remote" } or what came of the last start.
-  const state = { hidden: hidden.entries, handed: handed.entries, starts: new Map(), sessions: source(), projects: source(), machines: [], gitlab: source(), github: source(), links: null, repos: null, canOpen: true, canStart: true, canCreate: true, missing: [] };
+  const state = { hidden: hidden.entries, handed: handed.entries, starts: new Map(), sessions: source(), projects: source(), machines: [], network: null, defaultMachine: "", pickFailed: false, gitlab: source(), github: source(), links: null, repos: null, canOpen: true, canStart: true, canCreate: true, missing: [] };
   let preferences = readPreferences();
   // null while Ghostex hasn't told the grants: then everything is tried and may be refused.
   let granted = null;
@@ -145,6 +146,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
       if (settings) {
         granted = settings.granted;
         preferences = readPreferences(settings.preferences);
+        state.defaultMachine = preferences.defaultMachine;
         state.missing = Object.keys(PERMISSIONS).filter((permission) => !granted.has(permission)).map((permission) => PERMISSIONS[permission]);
         state.canOpen = granted.has("sessions.open");
         state.canStart = granted.has("agents.start");
@@ -174,7 +176,8 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
   const refreshMachines = () =>
     once("machines", async () => {
       lastRun.machines = now();
-      state.machines = may("cli", "exec") ? await readMachines(state.machines) : [];
+      const read = may("cli", "exec") ? await readMachines(state.machines, state.network) : { machines: [], network: null };
+      Object.assign(state, read);
       settleHanded();
       await publish();
     });
@@ -443,6 +446,27 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     return openSession(ref).catch((error) => log(`Открыть сессию ${ref}: ${error.message}`));
   }
 
+  let picking = Promise.resolve();
+  /** A tap on a computer in the panel: the choice goes into the same setting that Ghostex shows. */
+  function pickMachine(id) {
+    picking = picking.then(async () => {
+      const value = id === THIS_COMPUTER ? "" : settingFor(id, state);
+      if (value === undefined) return log("Где запускать: щелчок пропущен, такого компьютера нет");
+      try {
+        await saveSetting("defaultMachine", value);
+        state.pickFailed = false;
+        state.defaultMachine = value;
+        log(`Где запускать: выбран ${value ? `компьютер ${id}` : "этот компьютер"}`);
+        await refreshSettings();
+      } catch (error) {
+        state.pickFailed = true;
+        log(`Где запускать: выбор не сохранён: ${error.message}`);
+      }
+      return publish();
+    });
+    return picking;
+  }
+
   const stop = () => clearTimeout(sessionsTimer);
 
   function onEvent(event) {
@@ -454,6 +478,8 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     if (event.type === "panelAction" && event.name === "refresh") return refreshAll();
     if (event.type === "panelAction" && event.name in HIDE_ACTIONS) return changeHidden(event.name, event.itemId);
     if (event.type === "panelAction" && event.name in STARTS) return start(STARTS[event.name], event.itemId, event.data);
+    if (event.type === "panelAction" && event.name === "set-machine") return pickMachine(event.data);
+    if (event.type === "panelAction" && event.name === "check-machine") return refreshSettings().then(refreshMachines);
     if (event.type === "panelAction" && event.name === "open-remote") return openRemote(event.data);
     return undefined;
   }

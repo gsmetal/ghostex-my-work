@@ -3,7 +3,7 @@
   "name": "ghostex-my-work",
   "title": "Моя работа",
   "description": "MR и сессии одним списком работы: где ваш ход, что делают агенты, чего ждём. Работу по MR запускает ваш щелчок, GitLab и GitHub только читаются.",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "author": "ghostex-my-work",
   "icon": "icon.svg",
   "categories": ["Productivity", "Developer Tools"],
@@ -29,6 +29,14 @@
   },
   "permissions": ["projects.read", "sessions.read", "sessions.open", "agents.start", "exec", "network", "cli"],
   "preferences": [
+    {
+      "name": "defaultMachine",
+      "title": "Где запускать новые сессии",
+      "description": "Имя или ID компьютера из Settings > Devices, он будет первым в меню MR. Пусто: этот компьютер. Выбрать из списка можно внизу панели.",
+      "type": "textfield",
+      "placeholder": "build-01",
+      "default": ""
+    },
     {
       "name": "gitlabHost",
       "title": "Адрес GitLab",

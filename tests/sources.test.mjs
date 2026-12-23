@@ -65,7 +65,7 @@ async function setup({ gitlab = fakeGitlab({ reviews: [mr(1)], own: [mr(2)] }), 
     }),
     log: quiet,
     readLinks,
-    readMachines: async () => [],
+    readMachines: async () => ({ machines: [], network: null }),
     readRepos: createRepos({ originOf: async (path) => origins[path.split("/").at(-1)] ?? "", kindOf: async () => "main" }),
     now: () => clock.now,
   });
@@ -651,8 +651,8 @@ test("короткие причины и настройки", () => {
   assert.equal(shortReason(new Error('Get "https://git.example/api/v4/user": dial tcp: lookup git.example: i/o timeout.')), "нет сети");
   assert.equal(shortReason(new Error("dial tcp 192.0.2.1:443: i/o timeout")), "сервер не ответил вовремя");
   assert.equal(shortReason(new Error("error connecting to api.github.com check your internet connection or https://githubstatus.com")), "нет сети");
-  assert.deepEqual(readPreferences({ gitlabHost: "https://git.example/", gitlabMinutes: "2", github: false }), { gitlabHost: "git.example", gitlabMinutes: 2, github: false, checkoutFolders: [join(homedir(), "projects")], remoteFolder: "" });
-  assert.deepEqual(readPreferences({ gitlabHost: "--evil x", gitlabMinutes: "0" }), { gitlabHost: "gitlab.com", gitlabMinutes: 1.5, github: true, checkoutFolders: [join(homedir(), "projects")], remoteFolder: "" });
+  assert.deepEqual(readPreferences({ gitlabHost: "https://git.example/", gitlabMinutes: "2", github: false }), { gitlabHost: "git.example", gitlabMinutes: 2, github: false, checkoutFolders: [join(homedir(), "projects")], remoteFolder: "", defaultMachine: "" });
+  assert.deepEqual(readPreferences({ gitlabHost: "--evil x", gitlabMinutes: "0" }), { gitlabHost: "gitlab.com", gitlabMinutes: 1.5, github: true, checkoutFolders: [join(homedir(), "projects")], remoteFolder: "", defaultMachine: "" });
   assert.deepEqual(readPreferences({ checkoutFolders: " ~/code/ , /srv/git,code, /srv/git" }).checkoutFolders, [join(homedir(), "code"), "/srv/git"]);
 });
 

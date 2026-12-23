@@ -1,6 +1,6 @@
 // Draws the panel document (schemas/ghostex-sidebar-panel.schema.json) from the state.
-import { normalizeUrl } from "./ghostex.mjs";
-import { allLinks, allSessions, coordinatorIn, machineById, machineIdOf } from "./machines.mjs";
+import { EXTENSION, normalizeUrl } from "./ghostex.mjs";
+import { allLinks, allSessions, coordinatorIn, machineById, machineIdOf, targetOf } from "./machines.mjs";
 import { pageRepo, projectFor } from "./repos.mjs";
 import { UNDECIDED } from "./rules.mjs";
 import { buildWork, isWaitingSession, pendingQuestions, sessionKey, sessionStatus, startOffer, topMoves } from "./work.mjs";
@@ -8,8 +8,6 @@ import { buildWork, isWaitingSession, pendingQuestions, sessionKey, sessionStatu
 // Ghostex takes 64 KiB; leave some room.
 const MAX_BYTES = 60 * 1024;
 const MAX_ITEMS = 200;
-// This extension's side panel view, by the name in the manifest.
-const VIEW = "ghostex-my-work";
 
 export function plural(n, one, few, many) {
   const tens = n % 100;
@@ -199,7 +197,7 @@ const lowerFirst = (text) => `${text[0].toLowerCase()}${text.slice(1)}`;
 export const coordinatorDraft = (url, offer) =>
   `MR: ${url}\n${offer.text}\nРабочую сессию свяжи с этим MR (ghostex link add), себя не связывай.`;
 
-/** The menu item that starts work on this MR: by the coordinator of its project, a draft to it, a new chat there, or a new project. */
+/** The menu item that starts work on this MR on this computer, `here` is its name next to the other computers: by the coordinator of its project, a draft to it, a new chat there, or a new project. */
 function startOf(item, state) {
   if (!state.repos || item.sessions.length > 0 || isStarted(startStatus(item, state))) return undefined;
   const offer = offerOf(item);
@@ -210,11 +208,12 @@ function startOf(item, state) {
   const again = handedTo(item, state);
   if (project && hasCoordinator(project, state)) {
     if (state.canStart && state.canCreate) {
-      return { title: `${again ? "Запустить ещё одну сессию" : "Запустить у координатора"}: ${offer.name}`, icon: "player-play", action: { extension: "start-thread" } };
+      return { title: `${again ? "Запустить ещё одну сессию" : "Запустить у координатора"}: ${offer.name}`, here: `${again ? "ещё одна сессия" : offer.name} у координатора${again ? `, ${offer.name}` : ""}`, icon: "player-play", action: { extension: "start-thread" } };
     }
     if (state.canOpen) {
       return {
         title: `${again ? "Написать координатору" : "Поручить координатору"}: ${offer.name}`,
+        here: again ? `написать координатору про ${offer.name}` : `поручить координатору ${offer.name}`,
         icon: "message-plus",
         action: { messageCoordinator: { project, draft: coordinatorDraft(url, offer) } },
       };
@@ -222,24 +221,39 @@ function startOf(item, state) {
   }
   if (!state.canStart) return undefined;
   const title = again ? `Отдельный чат: ${lowerFirst(offer.title)}` : offer.title;
-  if (project) return { title, icon: "player-play", action: { newAgent: { project, draft: `Сначала выполни: ghostex link add ${url}\n${offer.text}` } } };
+  if (project) return { title, here: `${lowerFirst(offer.title)}${again ? " в отдельном чате" : ""}`, icon: "player-play", action: { newAgent: { project, draft: `Сначала выполни: ghostex link add ${url}\n${offer.text}` } } };
   if (!state.canCreate || again || isStarting(url, state.starts)) return undefined;
-  return { title: `Создать проект и ${lowerFirst(offer.title)}`, icon: "folder-plus", action: { extension: "start-project" } };
+  return { title: `Создать проект и ${lowerFirst(offer.title)}`, here: `создать проект и ${lowerFirst(offer.title)}`, icon: "folder-plus", action: { extension: "start-project" } };
 }
 
-/** One item for each other computer that can be reached now; its coordinator does the rest. */
-function remoteStartsOf(item, state) {
+/** One item for each other computer that can be reached now, the chosen one first; its coordinator does the rest. */
+function remoteStartsOf(item, state, chosen) {
   if (!state.canStart || !state.canCreate || item.sessions.length > 0 || isStarted(startStatus(item, state))) return [];
   const offer = offerOf(item);
   if (!offer) return [];
   const again = handedTo(item, state) ? "ещё одна сессия, " : "";
-  return (state.machines ?? [])
+  return [...(state.machines ?? [])]
+    .sort((a, b) => (b.id === chosen) - (a.id === chosen))
     .filter(({ id, error }) => !error && !isStarting(item.mr.url, state.starts, id))
     .slice(0, MAX_MACHINES)
     .map(({ id, name }) => ({ title: `На ${clip(name, 40)}: ${again}${offer.name}`, icon: "server", action: { extension: { name: "start-remote", data: id } } }));
 }
 
-const startsOf = (item, state) => [startOf(item, state), ...remoteStartsOf(item, state)].filter(Boolean);
+/**
+ * The starts of an MR. With another computer in the settings that one goes first and the start here says
+ * where it is; one that can't be used says so in its place, so nothing starts here by mistake.
+ */
+function startsOf(item, state) {
+  const target = targetOf(state);
+  const { here, ...local } = startOf(item, state) ?? {};
+  const starts = remoteStartsOf(item, state, target?.machine?.id);
+  if (!target) return [...(here ? [local] : []), ...starts];
+  const first = !target.problem && starts[0]?.action.extension.data === target.machine?.id ? starts.splice(0, 1) : [];
+  if (here) first.push({ ...local, title: `На этом компьютере: ${here}` });
+  const all = [...first, ...starts];
+  if (!target.problem || all.length === 0) return all;
+  return [{ title: `${clip(target.problem, 80)}: проверить ещё раз`, icon: "alert-triangle", action: { extension: "check-machine" } }, ...all];
+}
 
 const pageOf = (mr) => ({ openUrl: mr.url });
 /** The session a click on the MR opens: the one just started, else the first linked one. */
@@ -420,7 +434,7 @@ function topBlock(groups, state) {
   if (items.length === 0 && problem.length === 0) return [];
   const loading = groups.unknown.length > 0 || (!state.gitlab.data && !state.gitlab.error);
   const count = `${groups.you.length}${loading ? "+" : ""}`;
-  const more = rest > 0 ? [{ id: "top-rest", icon: "dots", title: `Ещё ${rest}`, action: { openView: VIEW } }] : [];
+  const more = rest > 0 ? [{ id: "top-rest", icon: "dots", title: `Ещё ${rest}`, action: { openView: EXTENSION } }] : [];
   return [{ id: "top", type: "rows", title: groups.you.length > 0 || loading ? `Ваш ход (${count})` : "Ваш ход", folded: false, items: [...problem, ...items.flatMap((item) => topRows(item, state)), ...more] }];
 }
 
@@ -463,9 +477,39 @@ function waitingBlock(items, state) {
   return { id: "waiting", type: "rows", title: sessions.data ? `Ждут вашего ответа (${items.length})` : "Ждут вашего ответа", folded: false, items: [...problem, ...itemRows("waiting", items, state)] };
 }
 
-function sourceBlocks({ gitlab, github, machines = [], now }) {
+/** Why the computer in the settings can't be used, unless the row of that computer says it. */
+function targetProblem(state) {
+  const { problem, hint, machine } = targetOf(state) ?? {};
+  return problem && !machine ? [{ id: "default-machine-problem", icon: "alert-triangle", title: clip(problem), subtitle: clip(hint, 190) }] : [];
+}
+
+/** The data of the row that brings the starts back to this computer. */
+export const THIS_COMPUTER = "here";
+
+/** Where new sessions start, to choose by a click: a settings field of Ghostex can't list the computers. */
+function machineBlock(state) {
+  const { machines = [], defaultMachine, canCreate, pickFailed } = state;
+  if (!canCreate || (machines.length === 0 && !defaultMachine)) return [];
+  const target = targetOf(state);
+  const pick = (id, icon, title, chosen, error) =>
+    drop({ id: `pick-${id}`, icon, title, trailing: [chosen && "выбран", error].filter(Boolean).join(" · "), action: chosen ? undefined : { extension: { name: "set-machine", data: id } } });
+  return [{
+    id: "machine",
+    type: "rows",
+    title: `Где запускать: ${target ? `${clip(target.name, 40)}${target.short ? ` (${target.short})` : ""}` : "этот компьютер"}`,
+    folded: true,
+    items: [
+      ...(pickFailed ? [{ id: "pick-failed", icon: "alert-triangle", title: "Выбор не сохранён", subtitle: "Подробности в журнале. То же поле есть в настройках расширения" }] : []),
+      pick(THIS_COMPUTER, "device-laptop", "Этот компьютер", !target),
+      ...machines.map(({ id, name, error }) => pick(id, "server", clip(name, 60), target?.machine?.id === id, error)),
+    ],
+  }];
+}
+
+function sourceBlocks(state) {
+  const { gitlab, github, machines = [], now } = state;
   const blocks = [];
-  const problems = [...problemRow("gitlab", "GitLab", gitlab, now), ...problemRow("github", "GitHub", github, now), ...machines.flatMap((machine) => problemRow(`machine-${machine.id}`, clip(machine.name, 60), { ...machine, data: machine.okAt }, now))];
+  const problems = [...targetProblem(state), ...problemRow("gitlab", "GitLab", gitlab, now), ...problemRow("github", "GitHub", github, now), ...machines.flatMap((machine) => problemRow(`machine-${machine.id}`, clip(machine.name, 60), { ...machine, data: machine.okAt }, now))];
   if (problems.length > 0) blocks.push({ id: "problems", type: "rows", items: problems });
   if (!gitlab.data && !gitlab.error) blocks.push({ id: "gitlab-loading", type: "empty", title: "Загружаю MR из GitLab", icon: "clock" });
   const { done, total } = gitlab.progress ?? {};
@@ -583,6 +627,7 @@ function renderWork({ groups, otherPulls }, state, max) {
         ...(ready && list.length === 0 && groups.waiting.length === 0 ? [{ id: "work-empty", type: "empty", title: "Работы нет", icon: "check" }] : list),
         ...otherPullsBlock(otherPulls, state.now),
         ...lostBlock(lost, groups, state),
+        ...machineBlock(state),
         drop({ id: "actions", type: "buttons", title: menuHint(list), items: [{ title: "Обновить", icon: "refresh", action: { extension: "refresh" } }] }),
       ],
     };
