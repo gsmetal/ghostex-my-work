@@ -97,13 +97,31 @@ const COLOR = { failed: "red", threads: "yellow", rebase: "yellow", replied: "ye
 export const colorOf = (item) => (stateText(item) === MERGE_STATUS.conflict ? "red" : COLOR[item.state]);
 
 /**
- * The shape says whose MR it is, the colour what is with it. Not the row's `dot`: Ghostex draws it in
- * the icon's place, and it looks the same as the live dot of a session.
+ * Who has this MR: "session", "asleep" when none of its sessions can go on now, or nobody. A computer
+ * without a connection counts as asleep. A coordinator that got the task stands for the session to come.
  */
-function iconOf(item) {
+function takenBy(item, state) {
+  const start = startStatus(item, state);
+  if (start.running || start.done) return "session";
+  const ref = handedTo(item, state) ?? start.session;
+  const sessions = item.sessions.length > 0 ? item.sessions : allSessions(state).filter(({ session }) => session === ref);
+  // Ghostex may list a session it has just created a little later.
+  if (sessions.length === 0) return ref || start.unsure ? "session" : undefined;
+  return sessions.every((session) => sessionStatus(session) === "asleep" || isLost(session, state)) ? "asleep" : "session";
+}
+
+/**
+ * The shape says whose MR it is, the colour what is with it, the triangle that it has a session, and a
+ * pale shape that the session sleeps. Not the row's `dot`: Ghostex draws it in the icon's place, and it
+ * looks the same as the live dot of a session.
+ */
+function iconOf(item, state) {
   const color = colorOf(item);
-  if (color) return `icons/${item.kind === "review" ? "review" : "own"}-${color}.svg`;
-  return item.kind === "review" ? "eye" : "git-pull-request";
+  const taken = takenBy(item, state);
+  const kind = item.kind === "review" ? "review" : "own";
+  if (taken) return `icons/${kind}-${color ?? "gray"}-${taken}.svg`;
+  if (color) return `icons/${kind}-${color}.svg`;
+  return kind === "review" ? "eye" : "git-pull-request";
 }
 
 const SESSION_STATE = { working: "работает", finished: "закончила ход", idle: "простаивает", asleep: "спит" };
@@ -305,7 +323,7 @@ function mrRow(item, state, { id = item.id, session = noSession(item, state), wi
   ];
   const row = drop({
     id,
-    icon: iconOf(item),
+    icon: iconOf(item, state),
     title: clip(mr.title),
     subtitle: clip(about.filter(Boolean).join(" · "), 190),
     badge: running?.badge ?? (start.done ? "запущено" : stateText(item)),

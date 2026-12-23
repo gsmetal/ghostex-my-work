@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -173,13 +174,61 @@ test("строка: состояние отдельно от второй стр
   const lines = (panel, id) => Object.fromEntries(panel.blocks.find((block) => block.id === id).items.filter((row) => row.subtitle).map((row) => [row.title, [row.icon, row.badge, row.subtitle]]));
   assert.deepEqual(lines(renderPanels(state).sidebar, "top"), {
     "Пример 1": ["icons/review-yellow.svg", "новый пуш", "app!1 · Ревью · 1 дн · сессии нет"],
-    "Пример 2": ["icons/own-yellow.svg", "2 треда", "app!2 · Мой MR · 1 ч · сессия закончила ход +1"],
-    "Пример 3": ["icons/own-yellow.svg", "ребейз", "app!3 · Мой MR · 1 ч · сессия спит"],
+    "Пример 2": ["icons/own-yellow-session.svg", "2 треда", "app!2 · Мой MR · 1 ч · сессия закончила ход +1"],
+    "Пример 3": ["icons/own-yellow-asleep.svg", "ребейз", "app!3 · Мой MR · 1 ч · сессия спит"],
     "Пример 4": ["icons/own-red.svg", "пайплайн упал", "app!4 · Мой MR · 1 ч · сессии нет"],
   });
   assert.deepEqual(lines(renderPanels(state).sidePanel, "you")["Пример 4"], ["icons/own-red.svg", "пайплайн упал", "app!4 · Мой MR · 1 ч · сессии нет"]);
   // Links that were not read say nothing about sessions.
   assert.equal(lines(renderPanels({ ...state, links: null }).sidebar, "top")["Пример 4"][2], "app!4 · Мой MR · 1 ч");
+});
+
+test("значок: метка у MR с сессией, бледный, когда продолжить её сейчас некому", () => {
+  const at = new Date(START - HOUR).toISOString();
+  const session = (id, extra) => ({ session: `Pdemo:${id}`, projectId: "Pdemo", sessionId: id, title: id, role: "session", activity: "idle", lifecycleState: "running", awaitingAnswer: false, lastActiveAt: at, work: null, ...extra });
+  const asleep = { lifecycleState: "sleeping" };
+  const source = (data) => ({ data, error: null, okAt: START });
+  const { web_url: url } = mr(1);
+  /** The icon of one MR in both lists. */
+  const icon = ({ own = false, draft = false, sessions = [], linked = sessions, machines = [], ...state } = {}) => {
+    const item = { id: 1, url, ref: "team/app!1", title: "Пример", updatedAt: at, draft, summary: { approvedByMe: false, myLastAt: 0, theirLastAt: 0 } };
+    const panels = renderPanels({
+      gitlab: source({ reviews: own ? [] : [item], own: own ? [item] : [] }), github: source(null), projects: source([]), sessions: source(sessions),
+      links: new Map(linked.map(({ session }) => [session, [url]])), machines, repos: [], canOpen: true, canStart: true, now: START, ...state,
+    });
+    assert.deepEqual(checkPanel(panels.sidebar, ALL), []);
+    const icons = panels.sidebar.blocks.flatMap(({ items = [] }) => items).filter(({ id }) => id === "mr-1" || id === "top-mr-1").map((row) => row.icon);
+    assert.equal(new Set(icons).size, 1);
+    return icons[0].replace(/^icons\/|\.svg$/g, "");
+  };
+  assert.equal(icon(), "review-blue");
+  for (const extra of [{ activity: "working" }, { activity: "attention" }, {}, { awaitingAnswer: true }]) assert.equal(icon({ sessions: [session("G1", extra)] }), "review-blue-session");
+  assert.equal(icon({ sessions: [session("G1", asleep)] }), "review-blue-asleep");
+  assert.equal(icon({ sessions: [session("G1", asleep), session("G2")] }), "review-blue-session");
+  // Grey has files of its own only with the mark.
+  assert.deepEqual([icon({ own: true, draft: true }), icon({ own: true, draft: true, sessions: [session("G1", asleep)] })], ["git-pull-request", "own-gray-asleep"]);
+  assert.equal(icon({ hidden: new Map([[url, { mode: "forever" }]]), sessions: [session("G1", asleep)] }), "review-blue-asleep");
+
+  const start = (extra) => ({ starts: new Map([[url, { at: START, ...extra }]]) });
+  assert.equal(icon(start({ running: "thread" })), "review-blue-session");
+  assert.equal(icon(start({ done: "сессия запущена" })), "review-blue-session");
+  assert.equal(icon(start({ title: "Не запущено", detail: "нет места" })), "review-blue");
+  assert.equal(icon(start({ title: "Не ответил", detail: "вовремя", unsure: true })), "review-blue-session");
+
+  const boss = (extra) => session("Gboss", { role: "coordinator", ...extra });
+  const handed = new Map([[url, { session: "Pdemo:Gboss", at: START - HOUR }]]);
+  assert.equal(icon({ handed }), "review-blue-session");
+  assert.equal(icon({ handed, sessions: [boss({ lastActiveAt: new Date(START).toISOString() })], linked: [] }), "review-blue-session");
+  assert.equal(icon({ handed, sessions: [boss({ ...asleep, lastActiveAt: new Date(START).toISOString() })], linked: [] }), "review-blue-asleep");
+
+  const far = { ...session("Gfar", { activity: "working" }), session: "S0h:P1:Gfar", projectId: "S0h:P1", machine: "S0h" };
+  const machine = (error) => [{ id: "S0h", name: "build-01", projects: [], sessions: [far], links: new Map([[far.session, [url]]]), okAt: START, error }];
+  assert.deepEqual([icon({ machines: machine(null) }), icon({ machines: machine("нет связи") })], ["review-blue-session", "review-blue-asleep"]);
+});
+
+test("для каждого цвета есть значок с меткой и бледный", () => {
+  const files = ["review", "own"].flatMap((kind) => ["red", "yellow", "blue", "green", "gray"].flatMap((color) => ["session", "asleep"].map((mark) => `icons/${kind}-${color}-${mark}.svg`)));
+  assert.deepEqual(files.filter((file) => !existsSync(new URL(`../${file}`, import.meta.url))), []);
 });
 
 test("когда ничего не ждёт, над проектами пусто, бейдж сброшен, а вкладка Кратко не пустая", async () => {
