@@ -1,0 +1,350 @@
+// Sessions and starts on other computers, with a fake `ghostex` that keeps their projects in a file.
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { createApp, readPreferences } from "../src/app.mjs";
+import { createGhostex } from "../src/ghostex.mjs";
+import { createHanded } from "../src/handed.mjs";
+import { createHidden } from "../src/hidden.mjs";
+import { cloneUrl, createMachines, folderFor, machineIdOf, placeFor } from "../src/machines.mjs";
+import { startMock } from "./mock-ghostex.mjs";
+
+const MINUTE = 60_000;
+const START = Date.parse("2026-01-10T12:00:00Z");
+const root = await mkdtemp(join(tmpdir(), "my-work-machines-"));
+after(() => rm(root, { recursive: true }));
+
+// The only program that can be found: the real ghostex is out of reach.
+const bin = join(root, "bin");
+await mkdir(bin);
+await writeFile(join(bin, "ghostex"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const dir = process.env.FAKE_DIR;
+fs.appendFileSync(dir + "/calls", JSON.stringify(args) + "\\n");
+const world = JSON.parse(fs.readFileSync(dir + "/world.json", "utf8"));
+const fail = (text) => { console.error(text); process.exit(1); };
+const answer = (value) => console.log(JSON.stringify({ ok: true, ...value }));
+const value = (name) => args[args.indexOf(name) + 1];
+if (args[0].startsWith("ghostex://")) process.exit(0);
+const id = value("--computer");
+const name = args.slice(0, 2).join(" ");
+if (args[0] === "computers") {
+  if (world.broken) fail("x");
+  answer({ thisComputer: { name: "ноутбук", serverId: "S0n" }, computers: world.computers });
+} else if (args[0] === "sessions") {
+  if (world.down === id) fail("That computer isn't connected to this one.");
+  answer(world.inventory[id]);
+} else if (name === "coordinator create") {
+  if (world.mode === "refused") fail("No agent is configured.");
+  const there = world.inventory[id];
+  const path = args.includes("--path") ? value("--path") : null;
+  const project = path ? { projectId: "Pnew", name: path.split("/").at(-1), path } : { projectId: value("--project-id") };
+  if (path) there.projects.push(project);
+  const session = { projectId: project.projectId, sessionId: "Gboss2", title: value("--title"), agentId: "claude", coordinatorRole: "coordinator", activity: "working", lifecycleState: "running", lastActiveAt: "2026-01-10T12:00:01Z" };
+  there.sessions.push(session);
+  fs.writeFileSync(dir + "/world.json", JSON.stringify(world));
+  if (world.mode === "asleep") fail("Created coordinator " + id + ":" + project.projectId + ":Gboss2, but its agent did not start: x. Open it in Ghostex to retry; do not create another.");
+  answer({ globalRef: id + ":" + project.projectId + ":Gboss2", firstMessage: "queued", session });
+} else if (name === "agents send") {
+  if (world.mode === "uncertain") fail("Message delivery failed or is uncertain: x Inspect chat and queue before retrying.");
+  const session = world.inventory[id].sessions.find((row) => row.projectId === value("--project-id") && row.coordinatorRole === "coordinator");
+  const globalRef = [id, session.projectId, session.sessionId].join(":");
+  answer({ status: "pending", queuedReason: world.mode === "asks" ? "waitingForAnswer" : undefined, recipient: { globalRef }, mainCoordinator: { globalRef } });
+} else fail("unexpected call");
+`, { mode: 0o755 });
+process.env.PATH = bin;
+
+const url = (repo, id) => `https://gitlab.example/${repo}/-/merge_requests/${id}`;
+const view = (id, repo, summary) => ({
+  id, ref: `${repo}!${id}`, title: `Пример ${id}`, url: url(repo, id), author: "Иван Примеров", draft: false, sha: `sha${id}`, has_conflicts: false,
+  detailed_merge_status: "need_rebase", updatedAt: "2026-01-10T08:00:00Z", summary,
+});
+const COMPUTERS = [{ name: "build-01", serverId: "S0h", agentAccess: true, waitingForApproval: null }];
+const boss = { projectId: "P1", sessionId: "Gboss", title: "Главный", agentId: "codex", coordinatorRole: "coordinator", activity: "idle", lifecycleState: "running", lastActiveAt: "2026-01-10T07:00:00Z" };
+const thread = { projectId: "P1", sessionId: "Gwork", title: "Ребейз MR app!2", agentId: "claude", coordinatorRole: "thread", coordinatorProjectId: "P1", coordinatorSessionId: "Gboss", activity: "working", lifecycleState: "running", lastActiveAt: "2026-01-10T11:00:00Z" };
+const project = (projectId, repo, path, more = {}) => ({ projectId, name: path.split("/").at(-1), path, gitRemoteOriginUrl: `git@gitlab.example:${repo}.git`, gitRepositoryRootPath: path, pathState: "available", ...more });
+const PROJECTS = [project("P1", "team/app", "/home/me/work/app"), project("P2", "team/lib", "/home/me/work/lib"), project("P3", "team/tool", "/home/me/tool"), { projectId: "P0", name: "No project", path: "/home/me/.local/none", isNoProject: true }];
+const linkTo = (repo, id, source = "user") => ({ items: [{ kind: "pullRequest", source, url: url(repo, id) }] });
+
+/** Own MRs app!2 and new!3 and a review app!1; nothing of them is open on this computer. */
+async function setup({ sessions = [boss], projects = PROJECTS, computers = COMPUTERS, mode = "", dir, granted, preferences = {}, inventory = { S0h: { projects, sessions } } } = {}) {
+  dir ??= await mkdtemp(join(root, "app-"));
+  process.env.FAKE_DIR = dir;
+  const world = { computers, inventory, mode };
+  const change = (value) => writeFile(join(dir, "world.json"), JSON.stringify(Object.assign(world, value)));
+  await change({});
+  const calls = async (name = "") => (await readFile(join(dir, "calls"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((args) => args.join(" ").startsWith(name));
+  const clock = { now: START };
+  const mock = await startMock({ sessions: [], preferences, granted });
+  const ghostex = createGhostex({ url: mock.url, token: "mock-token" });
+  const logged = [];
+  const log = Object.assign((line) => logged.push(line), { change: () => {} });
+  const mine = { open: 0, toAnswer: 0, othersAt: 0 };
+  const app = createApp({
+    ghostex,
+    makeGitlab: () => ({ refresh: async () => ({ data: { reviews: [view(1, "team/app", { approvedByMe: false, myLastAt: 0, theirLastAt: 0, othersAt: 0 })], own: [view(2, "team/app", mine), view(3, "team/new", mine)] } }) }),
+    github: { refresh: async () => ({ data: { pulls: [] } }) },
+    log,
+    readLinks: async () => ({ links: { items: [] } }),
+    readRepos: async () => [],
+    hidden: createHidden({ dir }),
+    handed: createHanded({ dir, now: () => clock.now }),
+    readMachines: createMachines({ log, now: () => clock.now }),
+    now: () => clock.now,
+    hold: 100,
+  });
+  const following = ghostex.follow((event) => app.onEvent(event)).catch(() => {});
+  await app.refreshAll();
+  const blocks = (surface = "panels") => mock[surface].at(-1).blocks;
+  const block = (id) => blocks().find((item) => item.id === id);
+  const row = (id) => blocks().flatMap(({ items = [] }) => items).find((item) => item.id === id);
+  const until = async (done) => {
+    for (let i = 0; i < 500 && !(await done()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(await done(), "the panel did not change");
+    assert.deepEqual(mock.refused, []);
+  };
+  return { app, mock, change, world, calls, clock, logged, block, row, until, dir, close: async () => (app.stop(), await mock.close(), following) };
+}
+
+const titles = (item) => item.menu.map(({ title }) => title).filter((title) => !/^Скрыть/.test(title));
+const remote = (item) => titles(item).filter((title) => title.startsWith("На "));
+const value = (args, name) => args[args.indexOf(name) + 1];
+const REBASE = "На build-01: ребейз";
+
+test("пункт на каждый доступный компьютер, после местного; данные в пункте называют компьютер", async () => {
+  const two = { S0h: { projects: PROJECTS, sessions: [] }, S0k: { projects: [], sessions: [] }, S0z: { projects: [], sessions: [boss] } };
+  const { row, block, calls, mock, close } = await setup({
+    inventory: two,
+    computers: [{ name: "zeta", serverId: "S0k", agentAccess: true }, ...COMPUTERS, { name: "closed", serverId: "S0z", agentAccess: false }, { name: "later", serverId: "S0w", agentAccess: true, waitingForApproval: "Approve it" }],
+  });
+  assert.deepEqual(titles(row("mr-2")), ["Создать проект и сделать ребейз", REBASE, "На zeta: ребейз"]);
+  assert.deepEqual(titles(row("top-mr-1")).slice(1), ["На build-01: ревью", "На zeta: ревью"]);
+  assert.deepEqual(row("mr-2").menu[1].action, { extension: { name: "start-remote", data: "S0h" } });
+  assert.deepEqual(row("mr-2").action, { openUrl: url("team/app", 2) });
+  // A computer whose Agent access is off is not even read.
+  assert.deepEqual((await calls("sessions")).map((args) => value(args, "--computer")).sort(), ["S0h", "S0k"]);
+  assert.equal(block("problems"), undefined);
+  assert.deepEqual(mock.refused, []);
+  await close();
+});
+
+test("без разрешения cli другие компьютеры не читаются и в меню их нет", async () => {
+  const { row, calls, close } = await setup({ granted: ["projects.read", "sessions.read", "sessions.open", "agents.start", "exec", "network"] });
+  assert.deepEqual([remote(row("mr-2")), await calls()], [[], []]);
+  await close();
+});
+
+test("там есть координатор: он получает задачу, у MR отметка с именем компьютера", async () => {
+  const { app, mock, calls, row, until, clock, logged, dir, change, world, close } = await setup();
+  mock.tap("top-mr-2", REBASE);
+  await until(() => row("mr-2").badge === "отправляю");
+  assert.equal(row("mr-2").subtitle, "app!2 · отправляю задачу координатору на build-01 · Мой MR · 4 ч");
+  assert.deepEqual([titles(row("mr-2")), remote(row("mr-1"))], [[], ["На build-01: ревью"]]);
+  await until(() => row("mr-2").badge === "запущено");
+  assert.equal(row("mr-2").subtitle, "app!2 · задача отправлена координатору на build-01 · Мой MR · 4 ч");
+  assert.deepEqual(row("mr-2").action, { extension: { name: "open-remote", data: "S0h:P1:Gboss" } });
+  const [send, ...more] = await calls("agents send");
+  assert.deepEqual([more, await calls("coordinator"), await calls("notify")], [[], [], []]);
+  assert.deepEqual(send.slice(0, -2), ["agents", "send", "--as-user", "--main-coordinator", "--computer", "S0h", "--project-id", "P1", "--if-none", "create", "--title", "Координатор app"]);
+  assert.match(send.at(-2), new RegExp(`^MR: ${url("team/app", 2)}\nЭто мой MR, состояние: ребейз\\..*Не мержи, не аппрувь.*\nСессию, .* свяжи с ним: ghostex link add ${url("team/app", 2)} --session <сессия>\\.`));
+  assert.doesNotMatch(send.at(-2), /клонируй/);
+  assert.equal(logged.at(-1), "Запуск на другом компьютере: mr-2: задача отправлена координатору на build-01, сессия S0h:P1:Gboss");
+
+  clock.now += 4 * MINUTE;
+  await app.publish();
+  assert.match(row("mr-2").subtitle, /^app!2 · у координатора на build-01 · /);
+  assert.deepEqual(titles(row("mr-2")), ["На build-01: ещё одна сессия, ребейз", "Открыть координатора"]);
+  assert.deepEqual(Object.values(JSON.parse(await readFile(join(dir, "handed.json"), "utf8")).handed).map(({ session }) => session), ["S0h:P1:Gboss"]);
+
+  // Its thread links itself to the MR: an ordinary session of the MR from now on.
+  await change({ inventory: { S0h: { projects: PROJECTS, sessions: [boss, { ...thread, links: linkTo("team/app", 2) }] } } });
+  await app.refreshMachines();
+  assert.doesNotMatch(row("mr-2").subtitle, /у координатора/);
+  assert.deepEqual(row("mr-2-S0h-Gwork"), { id: "mr-2-S0h-Gwork", title: "↳ Ребейз MR app!2", dot: "yellow", trailing: "build-01 · работает", action: { extension: { name: "open-remote", data: "S0h:P1:Gwork" } } });
+  assert.deepEqual([row("mr-2").action, titles(row("mr-2"))], [{ extension: { name: "open-remote", data: "S0h:P1:Gwork" } }, ["Открыть в GitLab", "Открыть сессию: Ребейз MR app!2"]]);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, "handed.json"), "utf8")).handed, {});
+  assert.equal(world.inventory.S0h.sessions.length, 2);
+  await close();
+});
+
+test("репозитория там нет: проект и координатор создаются рядом с остальными, клонирует координатор", async () => {
+  const { app, mock, calls, row, until, clock, close } = await setup();
+  mock.tap("mr-3", REBASE);
+  await until(() => row("mr-3").badge === "отправляю");
+  assert.match(row("mr-3").subtitle, / · создаю координатора на build-01 · /);
+  await until(() => row("mr-3").badge === "запущено");
+  const [create] = await calls("coordinator create");
+  assert.deepEqual([value(create, "--computer"), value(create, "--path"), value(create, "--title"), create.includes("--start"), create.includes("--project-id")], ["S0h", "/home/me/work/new", "Координатор new", true, false]);
+  assert.match(value(create, "--task"), /\nНачни с папки проекта \/home\/me\/work\/new\. Если в ней уже этот репозиторий, работай с ним; если она пуста, клонируй в неё git@gitlab\.example:team\/new\.git; если в ней что-то другое, ничего не меняй и спроси меня\.\n/);
+  assert.deepEqual(row("mr-3").action, { extension: { name: "open-remote", data: "S0h:Pnew:Gboss2" } });
+  // Until it is cloned the project has no remote: the next task still goes to the same coordinator.
+  clock.now += 4 * MINUTE;
+  await app.publish();
+  mock.tap("mr-3", "На build-01: ещё одна сессия, ребейз");
+  await until(async () => (await calls("agents send")).length === 1);
+  assert.equal(value((await calls("agents send"))[0], "--project-id"), "Pnew");
+  await until(() => row("mr-3").badge === "запущено");
+  assert.equal((await calls("coordinator create")).length, 1);
+  await close();
+});
+
+test("проект там есть, координатора нет: создаётся в этом проекте и без клонирования", async () => {
+  const { mock, calls, row, until, close } = await setup({ sessions: [] });
+  mock.tap("mr-2", REBASE);
+  await until(() => row("mr-2").badge === "отправляю");
+  // Another MR of this repository waits for its coordinator, other repositories do not.
+  assert.deepEqual([remote(row("mr-1")), remote(row("mr-3"))], [[], [REBASE]]);
+  await until(() => row("mr-2").badge === "запущено");
+  const [create] = await calls("coordinator create");
+  assert.deepEqual([value(create, "--project-id"), create.includes("--path")], ["P1", false]);
+  assert.doesNotMatch(value(create, "--task"), /клонируй/);
+  assert.deepEqual(remote(row("mr-1")), ["На build-01: ревью"]);
+  await close();
+});
+
+test("перед запуском компьютер перечитывается: чужой новый координатор не получает двойника, а без связи ничего не создаётся", async () => {
+  const { mock, calls, change, row, until, close } = await setup({ sessions: [] });
+  await change({ inventory: { S0h: { projects: PROJECTS, sessions: [boss] } } });
+  mock.tap("mr-2", REBASE);
+  await until(() => row("mr-2").badge === "запущено");
+  assert.deepEqual([(await calls("agents send")).length, await calls("coordinator")], [1, []]);
+  await change({ down: "S0h" });
+  mock.tap("mr-3", REBASE);
+  await until(() => row("mr-3-failed"));
+  assert.equal(row("mr-3-failed").title, "Нет связи с build-01");
+  assert.deepEqual([(await calls("agents send")).length, await calls("coordinator")], [1, []]);
+  await close();
+});
+
+test("запуск там не удался: причина под MR, повтор есть только когда ничего не создано", async () => {
+  const press = async (options) => {
+    const made = await setup(options);
+    made.mock.tap("mr-2", REBASE);
+    await made.until(() => made.row("mr-2-failed") || made.row("mr-2").badge === "запущено");
+    const failed = made.row("mr-2-failed");
+    const seen = [failed?.title ?? made.row("mr-2").subtitle, failed?.subtitle, failed?.action?.extension.data, remote(made.row("mr-2")).length];
+    await made.close();
+    return seen;
+  };
+  assert.deepEqual([
+    await press({ sessions: [], mode: "refused" }),
+    await press({ sessions: [], mode: "asleep" }),
+    await press({ mode: "uncertain" }),
+    await press({ mode: "asks" }),
+    await press({ projects: [project("P2", "team/lib", "/srv/app")], preferences: { remoteFolder: "/srv/" } }),
+  ], [
+    ["Координатор не создан", "Ghostex отказал, подробности в журнале", undefined, 1],
+    ["Координатор создан, но агент не запустился", "Откройте его чат, чтобы запустить агента", "S0h:P1:Gboss2", 0],
+    ["Задача не отправлена", "Ghostex не подтвердил доставку. Сначала проверьте чат координатора", undefined, 0],
+    ["app!2 · задача ждёт, пока вы ответите координатору на build-01 · Мой MR · 4 ч", undefined, undefined, 0],
+    ["Папка занята: /srv/app", "На build-01 это проект с другим репозиторием, укажите другую папку в настройках", undefined, 1],
+  ]);
+});
+
+test("все удалённые сессии в списке: ждущая, работающая, простаивающая; одинаковые номера не смешиваются", async () => {
+  const sessions = [
+    { ...boss, awaitingAnswer: true },
+    { ...thread, awaitingApproval: true, coordinatorRole: undefined, sessionId: "Gask", title: "Проверка сборки" },
+    { ...thread, title: "Обновление" },
+    { ...boss, sessionId: "Gidle", coordinatorRole: undefined, title: "Разбор логов", activity: "idle" },
+    { ...boss, sessionId: "Gterm", agentId: null, title: "bash", activity: "working" },
+    { ...boss, sessionId: "Gsleep", lifecycleState: "sleeping", title: "Спит" },
+  ];
+  const { app, mock, block, row, calls, logged, until, close } = await setup({ sessions });
+  mock.sessions = [{ session: "P1:Gwork", projectId: "P1", sessionId: "Gwork", title: "Местная", role: "session", activity: "working", lifecycleState: "running", pendingQuestionCount: 0, lastActiveAt: "2026-01-10T09:00:00Z", work: null }];
+  await app.refreshSessions();
+  assert.equal(block("waiting").title, "Ждут вашего ответа (2)");
+  assert.deepEqual(block("waiting").items.map(({ title, dot, trailing }) => [title, dot, trailing]), [["Сессия: Проверка сборки", "red", "build-01 · ждёт одобрения"], ["Координатор: Главный", "blue", "build-01 · ждёт ответа"]]);
+  assert.deepEqual(block("agents").items.map(({ id, trailing, session }) => [id, trailing, session]), [["s-S0h-Gwork", "build-01 · app", undefined], ["s-Gwork", "Проект без названия", "P1:Gwork"]]);
+  assert.deepEqual(block("idle").items, [
+    { id: "in-S0h-P1", icon: "folder", title: "app", trailing: "build-01" },
+    { id: "s-S0h-Gidle", title: "Разбор логов", dot: "gray", trailing: "5 ч", action: { extension: { name: "open-remote", data: "S0h:P1:Gidle" } } },
+  ]);
+  assert.deepEqual(mock.panels.at(-1).badge, { count: 5, tone: "urgent" });
+  mock.act(row("s-S0h-Gwork").action);
+  await until(async () => (await calls("ghostex://")).length === 1);
+  assert.deepEqual(await calls("ghostex://"), [["ghostex://session/S0h:P1:Gwork"]]);
+  await app.onEvent({ type: "panelAction", name: "open-remote", data: "S0h:P1:Gother" });
+  assert.deepEqual([(await calls("ghostex://")).length, logged.at(-1)], [1, "Открыть сессию: щелчок пропущен, такой сессии нет"]);
+  await close();
+});
+
+test("нет связи: пункта в меню нет, данные остаются с отметкой, отметка у MR не снимается", async () => {
+  const sessions = [boss, { ...thread, links: linkTo("team/app", 2) }, { ...thread, sessionId: "Gask", title: "Вопрос", awaitingAnswer: true }];
+  const { app, mock, change, block, row, until, clock, logged, close } = await setup({ sessions });
+  mock.tap("mr-3", REBASE);
+  await until(() => row("mr-3").badge === "запущено");
+  clock.now += 10 * MINUTE;
+  for (const world of [{ down: "S0h" }, { down: null, computers: [] }]) {
+    await change(world);
+    await app.refreshMachines();
+    const [problem] = block("problems").items;
+    assert.deepEqual([problem.id, problem.title], ["machine-S0h-problem", "build-01: нет связи"]);
+    assert.match(problem.subtitle, /^Показаны данные на \d\d:\d\d$/);
+    assert.deepEqual([row("mr-2-S0h-Gwork").trailing, row("mr-2-S0h-Gwork").dot], ["build-01 · нет связи", "gray"]);
+    assert.deepEqual([remote(row("mr-1")), row("in-S0h-P1").trailing], [[], "build-01 · нет связи"]);
+    assert.match(row("mr-3").subtitle, /у координатора на build-01/);
+    assert.equal(row("unstarted-S0h-Gboss2"), undefined);
+  }
+  await app.onEvent({ type: "panelAction", name: "start-remote", itemId: "mr-1", data: "S0h" });
+  assert.match(logged.at(-1), /щелчок пропущен, с этим компьютером нет связи$/);
+  // Back again, and the coordinator is no longer there.
+  await change({ computers: COMPUTERS, inventory: { S0h: { projects: PROJECTS, sessions: [boss] } } });
+  await app.refreshMachines();
+  assert.deepEqual([block("problems"), remote(row("mr-1")), /у координатора/.test(row("mr-3").subtitle)], [undefined, ["На build-01: ревью"], false]);
+  // Agent access was turned off: the computer goes at once with its sessions.
+  await change({ computers: [{ ...COMPUTERS[0], agentAccess: false }] });
+  await app.refreshMachines();
+  assert.deepEqual([block("problems"), row("in-S0h-P1"), remote(row("mr-1"))], [undefined, undefined, []]);
+  await close();
+});
+
+test("отметка переживает перезапуск, даже если компьютер ещё не ответил", async () => {
+  const first = await setup();
+  first.mock.tap("mr-2", REBASE);
+  await first.until(() => first.row("mr-2").badge === "запущено");
+  await first.close();
+  const again = await setup({ dir: first.dir, computers: [] });
+  again.clock.now += 5 * MINUTE;
+  await again.app.refreshAll();
+  assert.match(again.row("mr-2").subtitle, /^app!2 · у координатора на другом компьютере · /);
+  assert.equal((await again.calls("agents send")).length, 1);
+  await again.close();
+});
+
+test("пока там идёт работа, компьютер читается чаще, чем GitLab", async () => {
+  const reads = async (sessions) => {
+    const { app, calls, clock, close } = await setup({ sessions });
+    const before = (await calls("sessions")).length;
+    for (let i = 0; i < 3; i++) (clock.now += 16_000, await app.tick());
+    const after = (await calls("sessions")).length;
+    await close();
+    return after - before;
+  };
+  assert.deepEqual([await reads([thread]), await reads([boss])], [3, 0]);
+});
+
+test("место для MR: проект с координатором важнее, папка рядом с остальными, адрес клонирования как у соседей", () => {
+  const at = (projectId, repo, path, more) => ({ projectId, repo: repo && `gitlab.example/${repo}`, path, origin: repo ? `git@gitlab.example:${repo}.git` : "", kind: "main", empty: !repo, ...more });
+  const lead = (projectId) => ({ projectId, role: "coordinator", lifecycleState: "sleeping" });
+  const projects = [at("S:P1", "team/app", "/home/me/app"), at("S:P2", "team/app", "/home/me/work/app"), at("S:P3", "team/lib", "/home/me/work/lib")];
+  assert.equal(placeFor(url("team/app", 1), { projects, sessions: [lead("S:P2")] }, "").projectId, "S:P2");
+  assert.equal(placeFor(url("team/app", 1), { projects, sessions: [] }, "").projectId, "S:P1");
+  assert.deepEqual(placeFor(url("team/new", 1), { projects, sessions: [] }, "~/code"), { projectId: null, folder: "~/code/new", taken: false });
+  const cloning = [...projects, at("S:P4", null, "/home/me/code/new")];
+  assert.deepEqual(placeFor(url("team/new", 1), { projects: cloning, sessions: [] }, "~/code"), { projectId: "S:P4", folder: "~/code/new", taken: false });
+  assert.equal(folderFor(url("team/new", 1), { projects }), "/home/me/work/new");
+  // Straight in the home folder, or nothing at all: a usual place instead.
+  assert.equal(folderFor(url("team/new", 1), { projects: [projects[0]] }), "~/projects/new");
+  assert.equal(folderFor(url("team/..", 1), { projects }), null);
+  assert.equal(cloneUrl(url("group/sub/new", 1), { projects }), "git@gitlab.example:group/sub/new.git");
+  assert.equal(cloneUrl("https://github.com/acme/lib/pull/5", { projects }), "https://github.com/acme/lib.git");
+  const origin = (value) => ({ projects: [{ repo: "gitlab.example/team/app", origin: value }] });
+  assert.equal(cloneUrl(url("team/new", 1), origin("ssh://git@gitlab.example:2222/team/app.git")), "ssh://git@gitlab.example:2222/team/new.git");
+  assert.equal(cloneUrl(url("team/new", 1), origin("https://user:secret@gitlab.example/team/app.git")), "https://gitlab.example/team/new.git");
+  assert.deepEqual(["S0h:P1:G1", "P1:G1", "", undefined].map(machineIdOf), ["S0h", null, null, null]);
+  assert.deepEqual(["~/code/", "/srv/git", "code", "", "~/a, ~/b"].map((remoteFolder) => readPreferences({ remoteFolder }).remoteFolder), ["~/code", "/srv/git", "", "", ""]);
+});

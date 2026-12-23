@@ -1,0 +1,74 @@
+{
+  "$schema": "https://raw.githubusercontent.com/maddada/Ghostex-extensions/main/schemas/ghostex-extension.schema.json",
+  "name": "ghostex-my-work",
+  "title": "Моя работа",
+  "description": "MR и сессии одним списком работы: где ваш ход, что делают агенты, чего ждём. Работу по MR запускает ваш щелчок, GitLab и GitHub только читаются.",
+  "version": "0.6.2",
+  "author": "ghostex-my-work",
+  "icon": "icon.svg",
+  "categories": ["Productivity", "Developer Tools"],
+  "scope": "app",
+  "kind": "sidebar",
+  "sidebar": {
+    "mode": { "title": "Моя работа" },
+    "sections": [
+      { "block": "waiting", "where": "projectsTop" },
+      { "block": "top", "where": "projectsTop" }
+    ],
+    "panel": "panel.json"
+  },
+  "sidePanel": {
+    "title": "Моя работа",
+    "scope": "global",
+    "panel": "panel.json"
+  },
+  "server": {
+    "command": "node src/server.mjs {port}",
+    "cwd": ".",
+    "readiness": { "httpGet": "/health", "timeoutSeconds": 30 }
+  },
+  "permissions": ["projects.read", "sessions.read", "sessions.open", "agents.start", "exec", "network", "cli"],
+  "preferences": [
+    {
+      "name": "gitlabHost",
+      "title": "Адрес GitLab",
+      "description": "Имя сервера без https://. В glab должен быть выполнен вход на этот сервер.",
+      "type": "textfield",
+      "default": "gitlab.com"
+    },
+    {
+      "name": "gitlabMinutes",
+      "title": "Как часто опрашивать GitLab",
+      "description": "GitHub опрашивается вдвое реже.",
+      "type": "dropdown",
+      "default": "1.5",
+      "data": [
+        { "title": "Раз в минуту", "value": "1" },
+        { "title": "Раз в полторы минуты", "value": "1.5" },
+        { "title": "Раз в 2 минуты", "value": "2" },
+        { "title": "Раз в 5 минут", "value": "5" }
+      ]
+    },
+    {
+      "name": "github",
+      "title": "Показывать PR из GitHub",
+      "description": "Открытые PR репозиториев, чьи проекты открыты в Ghostex.",
+      "type": "checkbox",
+      "default": true
+    },
+    {
+      "name": "checkoutFolders",
+      "title": "Где лежат репозитории",
+      "description": "Папки через запятую. В их прямых подпапках ищется копия репозитория, когда для MR нужно создать проект. Если копии нет, она клонируется в первую папку.",
+      "type": "textfield",
+      "default": "~/projects"
+    },
+    {
+      "name": "remoteFolder",
+      "title": "Папка репозиториев на других компьютерах",
+      "description": "Где создать проект, если репозитория на том компьютере ещё нет. Пусто: рядом с уже открытыми там репозиториями.",
+      "type": "textfield",
+      "default": ""
+    }
+  ]
+}

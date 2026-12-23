@@ -1,0 +1,176 @@
+// The Ghostex extension API (this extension's own token) and the session links of the CLI.
+import { failure, limit, run } from "./run.mjs";
+
+export function createGhostex({ url = process.env.GHOSTEX_API_URL, token = process.env.GHOSTEX_API_TOKEN } = {}) {
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+
+  async function call(method, path, body) {
+    const response = await fetch(`${url}${path}`, {
+      method,
+      headers: { ...headers, "x-gxserver-protocol-version": "1" },
+      body: body && JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok || answer.ok === false) {
+      throw Object.assign(new Error(answer.message ?? `Ghostex ответил ${response.status}`), { status: response.status });
+    }
+    return answer;
+  }
+
+  return {
+    projects: async () => (await call("GET", "/api/ext/v1/projects")).projects,
+    sessions: async () => (await call("GET", "/api/ext/v1/sessions")).sessions,
+    putPanel: (document, surface) => call("PUT", `/api/ext/v1/panel?surface=${surface}`, { document }),
+
+    /** This extension's own settings and the permissions the user ticked, or null when unreadable. */
+    async settings() {
+      const answer = await call("POST", "/api/listExtensions", { params: {}, protocolVersion: 1 });
+      const state = (answer.result ?? answer).extensions?.[0]?.state;
+      return state ? { preferences: state.preferences ?? {}, granted: new Set(state.grantedPermissions ?? []) } : null;
+    },
+
+    /** Follows the server-sent events until the connection ends. */
+    async follow(onEvent) {
+      const response = await fetch(`${url}/api/ext/v1/events`, { headers });
+      if (!response.ok) throw new Error(`события: Ghostex ответил ${response.status}`);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let end;
+        while ((end = buffer.indexOf("\n\n")) !== -1) {
+          const data = buffer.slice(0, end).split("\n").find((line) => line.startsWith("data: "));
+          buffer = buffer.slice(end + 2);
+          if (data) onEvent(JSON.parse(data.slice(6)));
+        }
+      }
+    },
+  };
+}
+
+export const normalizeUrl = (url) => url.replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
+
+const cli = async (args, timeout = 15_000) => JSON.parse(await run("ghostex", [...args, "--json"], { timeout }));
+const cliLinks = (ref) => cli(["link", "list", "--session", ref]);
+
+/** The ref of a session; one on another computer keeps the id of that computer. */
+const refOf = ({ projectId, sessionId }, computer) => [computer, projectId, sessionId].filter(Boolean).join(":");
+/** "Created thread S0n:Pdemo:Gnew, but …": the session exists, and a retry would make a second one. */
+function madeIn(error, computer) {
+  const ref = /(?:Created|Started) (?:coordinator|thread) \S*?([\w-]+:[\w-]+), but/.exec(error.message)?.[1];
+  return ref && computer ? `${computer}:${ref}` : ref;
+}
+function refusalOf(error) {
+  if (error.code === "ENOENT") return "программа ghostex не найдена";
+  return /No thread started: every/.test(error.message) ? "У всех аккаунтов агента исчерпан лимит" : "Ghostex отказал, подробности в журнале";
+}
+
+/**
+ * Creates a coordinator in the project, or in the folder after adding it as a project, and sends it
+ * its task; on another computer when `computer` is its id. Resolves to the session ref and, when only
+ * a part worked, to what is left to the user.
+ */
+export async function createCoordinator({ computer, projectId, folder, title, goal, task }, timeout = 120_000) {
+  try {
+    const where = [...(computer ? ["--computer", computer] : []), ...(projectId ? ["--project-id", projectId] : ["--path", folder])];
+    const { session, roleError } = await cli(["coordinator", "create", ...where, "--title", title, "--goal", goal, "--task", task, "--start"], timeout);
+    return {
+      session: refOf(session, computer),
+      problem: roleError ? failure("Координатор создан без задачи", "Ghostex не передал ему первое сообщение, напишите задачу сами") : null,
+    };
+  } catch (error) {
+    const session = madeIn(error, computer);
+    if (session) return { session, problem: Object.assign(failure("Координатор создан, но агент не запустился", "Откройте его чат, чтобы запустить агента"), { cause: error }) };
+    const reason = error.timedOut ? "Ghostex не ответил за две минуты. Сначала проверьте, не появился ли координатор" : refusalOf(error);
+    throw Object.assign(failure("Координатор не создан", reason), { cause: error, unsure: error.timedOut });
+  }
+}
+
+/**
+ * Gives the task to the main coordinator of a project on another computer; Ghostex creates one when
+ * it has just gone. The message goes as the user's own, which it is: a click on a menu item. Ghostex
+ * takes no other sender here, since this server is not a session.
+ */
+export async function sendToCoordinator({ computer, projectId, title, task }, timeout = 120_000) {
+  try {
+    const answer = await cli(["agents", "send", "--as-user", "--main-coordinator", "--computer", computer, "--project-id", projectId, "--if-none", "create", "--title", title, task], timeout);
+    const { globalRef } = answer.recipient ?? answer.session ?? answer.mainCoordinator ?? answer;
+    return { session: globalRef, waits: answer.queuedReason === "waitingForAnswer", problem: null };
+  } catch (error) {
+    const session = madeIn(error, computer);
+    if (session) return { session, problem: Object.assign(failure("Координатор создан, но агент не запустился", "Откройте его чат, чтобы запустить агента"), { cause: error }) };
+    const unsure = error.timedOut || /is uncertain/.test(error.message);
+    const reason = unsure ? "Ghostex не подтвердил доставку. Сначала проверьте чат координатора" : refusalOf(error);
+    throw Object.assign(failure("Задача не отправлена", reason), { cause: error, unsure });
+  }
+}
+
+/** The other computers Ghostex is connected to now. */
+export const listComputers = async () => (await cli(["computers"])).computers ?? [];
+export const listInventory = (computer) => cli(["sessions", "--computer", computer, "--full"]);
+
+/** Brings Ghostex forward with a session of another computer: `focusSession` knows only this one's. */
+export const openSession = (ref) => run("ghostex", [`ghostex://session/${ref}`], { timeout: 15_000 });
+
+/** The coordinator that gets new work of this project: the main one, else the first; null without any. */
+export async function mainCoordinator(projectId) {
+  const { coordinators } = await cli(["coordinator", "list", "--project-id", projectId]);
+  const usable = coordinators.filter((row) => row.projectId === projectId && row.lifecycleState !== "stopped");
+  const found = usable.find(({ isMainCoordinator }) => isMainCoordinator) ?? usable[0];
+  return found ? { ref: found.globalRef, session: refOf(found) } : null;
+}
+
+/**
+ * Starts a thread of this coordinator with its task. Ghostex waits up to a minute for the agent to
+ * take the task; `pending` means it hasn't yet, and Ghostex goes on by itself.
+ */
+export async function startThread({ coordinator, title, work, task }, timeout = 180_000) {
+  try {
+    const { status, thread } = await cli(["coordinator", "start-thread", "--coordinator", coordinator.ref, "--title", title, "--work", work, "--task", task], timeout);
+    return { session: refOf(thread), pending: status !== "started", problem: null };
+  } catch (error) {
+    const session = madeIn(error);
+    if (session) {
+      const asleep = /agent did not start/.test(error.message);
+      const problem = asleep ? failure("Сессия создана, но агент не запустился", "Откройте её чат, чтобы запустить агента") : failure("Сессия создана, но задача не дошла", "Откройте её чат и передайте задачу сами");
+      return { session, pending: false, problem: Object.assign(problem, { cause: error }) };
+    }
+    // A coordinator with launch rules of its own: which one fits is read by meaning, not by a program.
+    if (/coordinator panel show/.test(error.message)) {
+      throw Object.assign(failure("У координатора свои правила запуска", "Панель не может выбрать между ними, поручите работу ему самому"), { cause: error, session: coordinator.session });
+    }
+    const reason = error.timedOut ? "Ghostex не ответил за три минуты. Сначала проверьте, не появилась ли сессия у координатора" : refusalOf(error);
+    throw Object.assign(failure("Сессия не запущена", reason), { cause: error, unsure: error.timedOut });
+  }
+}
+
+export const linkSession = (url, session) => cli(["link", "add", url, "--session", session]);
+
+/** A row under the bell in the title bar; a click on it opens the session. */
+export const notify = ({ title, body, session }) => cli(["notify", "--title", title, "--body", body, "--session-id", session]);
+
+/** The MR addresses a session is linked to by itself, not through a thread of its. */
+export const pullUrls = (links) => (links?.items ?? []).filter(({ kind, source, url }) => kind === "pullRequest" && source !== "thread" && url).map(({ url }) => url);
+
+/** Session ref -> MR addresses, for the sessions that could be read; `failure` is the last error. */
+export async function readSessionLinks(refs, readLinks = cliLinks) {
+  const slot = limit(2);
+  const found = new Map();
+  let failure = null;
+  await Promise.all(
+    refs.map((ref) =>
+      slot(async () => {
+        // The CLI failed before anything was read: it will fail for the rest too.
+        if (failure && found.size === 0) return;
+        try {
+          const { links } = await readLinks(ref);
+          found.set(ref, pullUrls(links));
+        } catch (error) {
+          failure = error;
+        }
+      }),
+    ),
+  );
+  return { found, failure };
+}

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://raw.githubusercontent.com/maddada/Ghostex-extensions/main/schemas/ghostex-sidebar-panel.schema.json",
+  "schema": 1,
+  "title": "Моя работа",
+  "blocks": [
+    { "id": "waiting", "type": "rows", "items": [] },
+    { "id": "top", "type": "rows", "items": [] },
+    { "id": "waiting-none", "type": "empty", "title": "Загружаю сессии", "icon": "clock" }
+  ]
+}
