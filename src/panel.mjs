@@ -21,11 +21,13 @@ export const clip = (text, max = 120) => {
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("") || "Без названия";
 };
 
-/** Hours and days only: minutes would redraw the panel all the time. Takes a date string or milliseconds. */
+/** Takes a date string or milliseconds. A time a little ahead of this clock counts as now. */
 export function ago(value, now) {
-  const hours = Math.floor((now - (typeof value === "number" ? value : Date.parse(value))) / 3_600_000);
-  if (Number.isNaN(hours)) return "";
-  if (hours < 1) return "меньше часа";
+  const minutes = Math.floor((now - (typeof value === "number" ? value : Date.parse(value))) / 60_000);
+  if (Number.isNaN(minutes)) return "";
+  if (minutes < 1) return "только что";
+  if (minutes < 60) return `${minutes} мин`;
+  const hours = Math.floor(minutes / 60);
   return hours < 24 ? `${hours} ч` : `${Math.floor(hours / 24)} дн`;
 }
 
@@ -357,10 +359,8 @@ function idleRows(items, state) {
   return [...byProject].flatMap(([projectId, sessions]) => [
     drop({ id: `in-${projectId.replace(":", "-")}`, icon: "folder", title: clip(projectTitle(state, projectId), 80), trailing: machineLabel(sessions[0], state) }),
     ...sessions.map((session) => {
-      const age = ago(session.lastActiveAt, state.now);
       const isCoord = session.role === "coordinator" && !HAS_COORDINATOR_WORD.test(session.title);
-      // The title needs the width: "less than an hour" says too little to take it.
-      const trailing = sessionStatus(session) === "finished" ? SESSION_STATE.finished : isCoord ? "координатор" : age === "меньше часа" ? "" : age;
+      const trailing = sessionStatus(session) === "finished" ? SESSION_STATE.finished : isCoord ? "координатор" : ago(session.lastActiveAt, state.now);
       return sessionRow(session, state, "s-", session.title, trailing, false);
     }),
   ]);

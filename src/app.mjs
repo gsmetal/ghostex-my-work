@@ -18,6 +18,8 @@ const MACHINES_BUSY_MS = 15_000;
 const MACHINES_START_MS = 5 * 60_000;
 // How soon the links of one busy session are read again.
 const LINKS_AGAIN_MS = 10_000;
+// The ages in the panel count minutes, and polling GitLab may be rarer than that.
+const AGES_MS = 60_000;
 // Creating a coordinator takes a second: without this pause nobody sees that the click worked.
 const HOLD_MS = 4000;
 // Names as Ghostex shows them in Settings > Extensions.
@@ -63,7 +65,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
   let gitlabHost = null;
   const published = new Map();
   const running = new Map();
-  const lastRun = { gitlab: 0, github: 0, links: 0, machines: 0 };
+  const lastRun = { gitlab: 0, github: 0, links: 0, machines: 0, panel: 0 };
 
   const may = (...permissions) => granted === null || permissions.every((permission) => granted.has(permission));
 
@@ -95,7 +97,8 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
 
   /** Draws the state once and sends each surface its document if it doesn't show it yet. */
   async function putPanel() {
-    const documents = renderPanels({ ...state, now: now() });
+    lastRun.panel = now();
+    const documents = renderPanels({ ...state, now: lastRun.panel });
     let failure = null;
     for (const [surface, document] of Object.entries(documents)) {
       const text = JSON.stringify(document);
@@ -425,8 +428,8 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     if (due("machines", machinesBusy() ? MACHINES_BUSY_MS : every)) jobs.push(refreshMachines());
     if (due("links", LINKS_MS)) jobs.push(refreshLinks());
     else if (changed.size > 0) jobs.push(refreshChangedLinks());
-    // What the panel says about a start changes with time, without any event.
-    if (state.starts.size > 0 || handed.entries.size > 0) jobs.push(publish());
+    // The ages and what the panel says about a start change with time, without any event.
+    if (state.starts.size > 0 || handed.entries.size > 0 || due("panel", AGES_MS)) jobs.push(publish());
     await Promise.all(jobs);
   }
 

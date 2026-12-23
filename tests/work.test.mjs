@@ -266,6 +266,21 @@ test("возраст считается и от даты, и от миллисе
   assert.equal(ago(undefined, NOW), "");
 });
 
+test("возраст меньше часа считается в минутах", () => {
+  const MINUTE = 60_000;
+  const cases = [
+    [-2 * MINUTE, "только что"],
+    [0, "только что"],
+    [MINUTE - 1, "только что"],
+    [MINUTE, "1 мин"],
+    [60 * MINUTE - 1, "59 мин"],
+    [60 * MINUTE, "1 ч"],
+    [DAY - 1, "23 ч"],
+    [DAY, "1 дн"],
+  ];
+  for (const [age, text] of cases) assert.equal(ago(before(age), NOW), text, `${age} мс`);
+});
+
 test("задача новой сессии: что сделать, состояние, ничего не публиковать и не мержить", () => {
   const offer = (kind, state, since = "") => startOffer({ kind, state }, { stateText: "слово", since });
   for (const [kind, state, title, difficulty] of [["review", "new", "Запустить ревью", "focused"], ["own", "threads", "Разобрать треды", "focused"], ["own", "rebase", "Сделать ребейз", "simple"], ["own", "failed", "Разобрать пайплайн", "focused"], ["own", "draft", "Продолжить", "focused"]]) {

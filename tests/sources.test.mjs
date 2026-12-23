@@ -226,6 +226,27 @@ test("новая связь сессии с MR видна после событ�
   await mock.close();
 });
 
+test("минуты в панели идут между опросами без новых запросов", async () => {
+  const gitlab = fakeGitlab({ reviews: [mr(1, { updated_at: new Date(START - 5 * 60_000).toISOString() })] });
+  const { app, mock, clock, block } = await setup({ gitlab, mock: { preferences: { gitlabMinutes: 5 } } });
+  await app.refreshAll();
+  // The first tick has nothing left to read: everything was just read.
+  await app.tick();
+  const subtitle = () => rowsOf(block("you"), "mr-1")[0].subtitle;
+  assert.match(subtitle(), / · 5 мин · /);
+  const calls = gitlab.calls.length;
+  const published = mock.panels.length;
+  clock.now += 5_000;
+  await app.tick();
+  assert.equal(mock.panels.length, published);
+  clock.now += 55_000;
+  await app.tick();
+  assert.match(subtitle(), / · 6 мин · /);
+  assert.equal(gitlab.calls.length, calls);
+  app.stop();
+  await mock.close();
+});
+
 test("ошибка GitLab оставляет прежние данные с временем и не трогает остальные блоки", async () => {
   const { app, gitlab, mock, clock, block } = await setup();
   await app.refreshAll();
