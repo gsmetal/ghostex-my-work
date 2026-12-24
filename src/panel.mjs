@@ -342,12 +342,12 @@ function mrRows(item, state, fits) {
 // The colours of Ghostex's own dots, which it draws only for the sessions of this computer.
 const DOT = { asks: "blue", working: "yellow", finished: "green", idle: "gray", asleep: "gray" };
 
-/** `named` is false where the row above already names the computer. */
-function sessionRow(session, state, prefix, title, trailing, named = true) {
+/** `named` is false where the row above already names the computer. `project` leads the right side and stays without a connection. */
+function sessionRow(session, state, prefix, title, trailing, { named = true, project } = {}) {
   const row = { id: `${prefix}${sessionKey(session)}`, title: clip(title) };
-  if (!session.machine) return drop({ ...row, session: session.session, trailing });
+  if (!session.machine) return drop({ ...row, session: session.session, trailing: [project, trailing].filter(Boolean).join(" · ") });
   const lost = isLost(session, state);
-  const text = [named && clip(machineById(state, session.machine)?.name ?? session.machine, 24), lost ? named && "нет связи" : trailing].filter(Boolean).join(" · ");
+  const text = [project, named && clip(machineById(state, session.machine)?.name ?? session.machine, 24), lost ? named && "нет связи" : trailing].filter(Boolean).join(" · ");
   const dot = lost ? "gray" : session.awaitingApproval ? "red" : DOT[sessionStatus(session)];
   return drop({ ...row, dot, trailing: text, action: focus(state.canOpen && session.session) });
 }
@@ -363,21 +363,6 @@ const standaloneTitle = (session) =>
     ? (HAS_COORDINATOR_WORD.test(session.title) ? session.title : `Координатор: ${session.title}`)
     : `Сессия: ${session.title}`;
 
-/** Whether the text has this name as a word of its own: "app" is not in "app-two". */
-const names = (text, name) => new RegExp(`(?<![\\p{L}\\p{N}_-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_-])`, "iu").test(text);
-
-/** The title of a waiting row, where nothing else says the project. It goes first to survive clipping. */
-function waitingTitle(session, state) {
-  const full = findProject(state, session.projectId)?.title;
-  if (!full || names(session.title, full)) return standaloneTitle(session);
-  const project = clip(full, 24);
-  if (session.role !== "coordinator") return `Сессия ${project}: ${session.title}`;
-  if (!HAS_COORDINATOR_WORD.test(session.title)) return `Координатор ${project}: ${session.title}`;
-  const [, colon, rest] = session.title.match(/^координатор\s*(:?)\s*(.*)$/isu);
-  // "Координатор импорта" can't take the name in the middle: it would break the phrase.
-  return colon && rest ? `Координатор ${project}: ${rest}` : rest ? `${project}: ${session.title}` : `Координатор ${project}`;
-}
-
 /** Sessions without an MR under their project. Ghostex draws a `map` block as two narrow columns, so these are rows. */
 function idleRows(items, state) {
   const byProject = new Map();
@@ -391,7 +376,7 @@ function idleRows(items, state) {
     ...sessions.map((session) => {
       const isCoord = session.role === "coordinator" && !HAS_COORDINATOR_WORD.test(session.title);
       const trailing = sessionStatus(session) === "finished" ? SESSION_STATE.finished : isCoord ? "координатор" : ago(session.lastActiveAt, state.now);
-      return sessionRow(session, state, "s-", session.title, trailing, false);
+      return sessionRow(session, state, "s-", session.title, trailing, { named: false });
     }),
   ]);
 }
@@ -424,8 +409,10 @@ function itemRows(group, items, state, fits) {
     if (item.kind !== "session") return [...mrRows(item, state, fits), ...relays];
     if (item.unstarted) return [unstartedRow(item, state)];
     const [session] = item.sessions;
-    const [title, trailing] = group === "waiting" ? [waitingTitle(session, state), waitingText(session)] : [standaloneTitle(session), clip(projectTitle(state, session.projectId), 24)];
-    return [sessionRow(session, state, "s-", title, trailing), ...relays];
+    const waiting = group === "waiting";
+    // A waiting row leaves an unknown project out. The name is short so that the title keeps its room.
+    const name = waiting ? findProject(state, session.projectId)?.title : projectTitle(state, session.projectId);
+    return [sessionRow(session, state, "s-", standaloneTitle(session), waiting ? waitingText(session) : undefined, { project: name && clip(name, 20) }), ...relays];
   });
 }
 

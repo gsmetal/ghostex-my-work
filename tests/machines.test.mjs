@@ -268,8 +268,8 @@ test("все удалённые сессии в списке: ждущая, ра
   mock.sessions = [{ session: "P1:Gwork", projectId: "P1", sessionId: "Gwork", title: "Местная", role: "session", activity: "working", lifecycleState: "running", pendingQuestionCount: 0, lastActiveAt: "2026-01-10T09:00:00Z", work: null }];
   await app.refreshSessions();
   assert.equal(block("waiting").title, "Ждут вашего ответа (2)");
-  assert.deepEqual(block("waiting").items.map(({ title, dot, trailing }) => [title, dot, trailing]), [["Сессия app: Проверка сборки", "red", "build-01 · ждёт одобрения"], ["Координатор app: Главный", "blue", "build-01 · ждёт ответа"]]);
-  assert.deepEqual(block("agents").items.map(({ id, trailing, session }) => [id, trailing, session]), [["s-S0h-Gwork", "build-01 · app", undefined], ["s-Gwork", "Проект без названия", "P1:Gwork"]]);
+  assert.deepEqual(block("waiting").items.map(({ title, dot, trailing }) => [title, dot, trailing]), [["Сессия: Проверка сборки", "red", "app · build-01 · ждёт одобрения"], ["Координатор: Главный", "blue", "app · build-01 · ждёт ответа"]]);
+  assert.deepEqual(block("agents").items.map(({ id, trailing, session }) => [id, trailing, session]), [["s-S0h-Gwork", "app · build-01", undefined], ["s-Gwork", "Проект без названия", "P1:Gwork"]]);
   assert.deepEqual(block("idle").items, [
     { id: "in-S0h-P1", icon: "folder", title: "app", trailing: "build-01" },
     { id: "s-S0h-Gidle", title: "Разбор логов", dot: "gray", trailing: "5 ч", action: { extension: { name: "open-remote", data: "S0h:P1:Gidle" } } },
@@ -310,6 +310,20 @@ test("нет связи: пункта в меню нет, данные оста�
   await change({ computers: [{ ...COMPUTERS[0], agentAccess: false }] });
   await app.refreshMachines();
   assert.deepEqual([block("problems"), row("in-S0h-P1"), remote(row("mr-1"))], [undefined, undefined, []]);
+  await close();
+});
+
+test("удалённый координатор с проектом в названии: проект справа в обоих списках, и без связи тоже", async () => {
+  const sessions = [{ ...boss, title: "Координатор app", awaitingAnswer: true }, { ...thread, title: "Обновление" }];
+  const { app, mock, change, close } = await setup({ sessions });
+  const shown = () => ["panels", "sidePanels"].map((surface) => mock[surface].at(-1).blocks
+    .filter(({ id }) => id === "waiting" || id === "agents")
+    .flatMap(({ items }) => items.map(({ title, trailing }) => [title, trailing])));
+  const both = (rows) => [rows, rows];
+  assert.deepEqual(shown(), both([["Координатор app", "app · build-01 · ждёт ответа"], ["Сессия: Обновление", "app · build-01"]]));
+  await change({ down: "S0h" });
+  await app.refreshMachines();
+  assert.deepEqual(shown(), both([["Координатор app", "app · build-01 · нет связи"], ["Сессия: Обновление", "app · build-01 · нет связи"]]));
   await close();
 });
 

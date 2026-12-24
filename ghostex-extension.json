@@ -3,7 +3,7 @@
   "name": "ghostex-my-work",
   "title": "Моя работа",
   "description": "MR и сессии одним списком работы: где ваш ход, что делают агенты, чего ждём. Работу по MR запускает ваш щелчок, GitLab и GitHub только читаются.",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "author": "ghostex-my-work",
   "icon": "icon.svg",
   "categories": ["Productivity", "Developer Tools"],

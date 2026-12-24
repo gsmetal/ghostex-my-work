@@ -83,7 +83,7 @@ test("панель собирается из всех источников и п
   const { app, gitlab, mock, block } = await setup({ readLinks: async (ref) => ({ links: { items: links[ref] ?? [] } }) });
   await app.refreshAll();
   assert.deepEqual(mock.refused, []);
-  assert.deepEqual(block("waiting").items.map((item) => [item.session, item.trailing]), [["Pdemo:Gask", "ждёт ответа"]]);
+  assert.deepEqual(block("waiting").items.map((item) => [item.session, item.trailing]), [["Pdemo:Gask", "Демо · ждёт ответа"]]);
   assert.equal(block("you").title, "Ваш ход (2)");
   assert.match(rowsOf(block("you"), "mr-1")[0].subtitle, /^app!1 · И. Примеров · Ревью · 4 ч · сессии нет$/);
   const agents = block("agents");
@@ -472,13 +472,13 @@ test("вопросы координатора и запросы одобрени
   const waiting = block("waiting");
   assert.equal(waiting.title, "Ждут вашего ответа (2)");
   assert.deepEqual(waiting.items.map(({ title, trailing }) => [title, trailing]), [
-    ["Координатор Демо: Релиз 2.0", "2 вопроса"],
+    ["Координатор: Релиз 2.0", "Демо · 2 вопроса"],
     ["Пример 1", undefined],
     ["↳ Обновление зависимостей", "ждёт одобрения"],
   ]);
   assert.equal(waiting.items[1].subtitle, "app!1 · И. Примеров · Ревью · 4 ч");
   assert.deepEqual([waiting.items[2].session, waiting.items[2].trailing], ["Pdemo:Gappr", "ждёт одобрения"]);
-  assert.ok(mock.sidePanels.at(-1).blocks.find(({ id }) => id === "waiting").items.some(({ title }) => title === "Координатор Демо: Релиз 2.0"));
+  assert.ok(mock.sidePanels.at(-1).blocks.find(({ id }) => id === "waiting").items.some(({ title }) => title === "Координатор: Релиз 2.0"));
   assert.deepEqual(mock.panels.at(-1).badge, { count: 4, tone: "urgent" });
   await mock.close();
 });
@@ -556,7 +556,7 @@ test("координатор с вопросом и ссылками на два
   await app.refreshAll();
   assert.deepEqual(mock.refused, []);
   assert.equal(block("waiting").title, "Ждут вашего ответа (1)");
-  assert.deepEqual(block("waiting").items.map(({ title, trailing }) => [title, trailing]), [["Координатор Демо: Shop", "1 вопрос"]]);
+  assert.deepEqual(block("waiting").items.map(({ title, trailing }) => [title, trailing]), [["Координатор: Shop", "Демо · 1 вопрос"]]);
   assert.deepEqual(mock.panels.at(-1).badge, { count: 1, tone: "urgent" });
   const others = block("others");
   assert.equal(others.title, "Ждём других (2)");
@@ -617,8 +617,8 @@ test("кириллическое слово «Координатор» в наз
   const waiting = sidebar.blocks.find((block) => block.id === "waiting");
   const idle = sidebar.blocks.find((block) => block.id === "idle");
   assert.deepEqual(waiting.items.map(({ title, trailing }) => [title, trailing]), [
-    ["Демо: Координатор blog", "1 вопрос"],
-    ["Координатор Демо: Shop", "1 вопрос"],
+    ["Координатор blog", "Демо · 1 вопрос"],
+    ["Координатор: Shop", "Демо · 1 вопрос"],
   ]);
   assert.deepEqual(idle.items.filter(({ session }) => session).map(({ title, trailing }) => [title, trailing]), [
     ["Координатор blog", "1 дн"],
@@ -643,20 +643,32 @@ test("строка ожидания называет проект: коорди�
       canStart: true,
       now: START,
     };
-    return renderPanels(state).sidePanel.blocks.find((block) => block.id === "waiting").items.map(({ title }) => title);
+    return renderPanels(state).sidePanel.blocks.find((block) => block.id === "waiting").items.map(({ title, trailing }) => [title, trailing]);
   };
   const shown = (title, extra) => rows([session("G1", title, extra)])[0];
-  assert.equal(shown("REMOTE ulm-dev"), "Координатор hr-portal: REMOTE ulm-dev");
-  assert.equal(shown("REMOTE ulm-dev", remote), "Координатор billing: REMOTE ulm-dev");
-  assert.equal(shown("Выбор формата", { role: "session" }), "Сессия hr-portal: Выбор формата");
-  assert.equal(shown("Выбор формата", { ...remote, role: "session" }), "Сессия billing: Выбор формата");
-  assert.equal(shown("Координатор: REMOTE ulm-dev"), "Координатор hr-portal: REMOTE ulm-dev");
-  assert.equal(shown("Координатор импорта"), "hr-portal: Координатор импорта");
-  assert.equal(shown("Координатор"), "Координатор hr-portal");
-  assert.equal(shown("Координатор HR-Portal"), "Координатор HR-Portal");
-  assert.equal(shown("Ревью hr-portal!700", { role: "session" }), "Сессия: Ревью hr-portal!700");
-  assert.equal(shown("Разбор hr-portal-api", { role: "session" }), "Сессия hr-portal: Разбор hr-portal-api");
-  assert.equal(shown("Без проекта", { projectId: "Pgone" }), "Координатор: Без проекта");
+  assert.deepEqual(shown("REMOTE ulm-dev"), ["Координатор: REMOTE ulm-dev", "hr-portal · 1 вопрос"]);
+  assert.deepEqual(shown("Координатор billing", remote), ["Координатор billing", "billing · ulm-01-dev · 1 вопрос"]);
+  assert.deepEqual(shown("Координатор hr-portal"), ["Координатор hr-portal", "hr-portal · 1 вопрос"]);
+  assert.deepEqual(shown("Выбор формата", { role: "session" }), ["Сессия: Выбор формата", "hr-portal · 1 вопрос"]);
+  assert.deepEqual(shown("Выбор формата", { ...remote, role: "session" }), ["Сессия: Выбор формата", "billing · ulm-01-dev · 1 вопрос"]);
+  assert.deepEqual(shown("Без проекта", { projectId: "Pgone" }), ["Координатор: Без проекта", "1 вопрос"]);
+});
+
+test("длинное название проекта справа укорачивается", () => {
+  const src = (data) => ({ data, error: null, okAt: START });
+  const state = {
+    gitlab: src({ reviews: [], own: [] }),
+    github: src(null),
+    projects: src([{ projectId: "P", title: "deckhouse-commercial-portal" }]),
+    sessions: src([{ session: "P:G1", projectId: "P", sessionId: "G1", title: "Выбор", role: "session", activity: "idle", lifecycleState: "running", pendingQuestionCount: 1, lastActiveAt: "2026-01-10T10:00:00Z", work: null }]),
+    links: new Map(),
+    repos: [],
+    canOpen: true,
+    canStart: true,
+    now: START,
+  };
+  const waiting = renderPanels(state).sidePanel.blocks.find((block) => block.id === "waiting");
+  assert.equal(waiting.items[0].trailing, "deckhouse-commercia… · 1 вопрос");
 });
 
 test("badge: состояния, скрытые MR, ошибки, PATCH в моке и валидация схемы", async () => {
