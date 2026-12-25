@@ -147,7 +147,7 @@ test("секция над проектами: пять коротких стро
   assert.deepEqual(top.items.map(({ icon, badge }) => [icon, badge]).slice(3), [["icons/review-blue.svg", "новое"], ["dots", undefined]]);
   // Not a session row: Ghostex draws those without the second line.
   assert.deepEqual([top.items[0].session, top.items[0].action], [undefined, { focusSession: "Pdemo:Gidle" }]);
-  assert.deepEqual(top.items[0].menu.map(({ title }) => title), ["Открыть в GitLab", "Открыть сессию: Разбор логов", ...HIDE]);
+  assert.deepEqual(top.items[0].menu.map(({ title }) => title), ["Открыть в GitLab", "Открыть сессию: Разбор логов (простаивает)", ...HIDE]);
   assert.deepEqual(top.items[1].action, { openUrl: mr(2).web_url });
   // This project has a coordinator and cli is granted, so the work starts immediately as a coordinator thread.
   assert.deepEqual(top.items[1].menu.map(({ title }) => title), ["Запустить у координатора: ревью", ...HIDE]);
@@ -562,9 +562,7 @@ test("координатор с вопросом и ссылками на два
   assert.equal(others.title, "Ждём других (2)");
   assert.deepEqual(others.items.map(({ id, title, badge }) => [id, title, badge]), [
     ["mr-1", "Пример 1", "одобрено"],
-    ["mr-1-Grev1", "↳ Ревью 1", undefined],
     ["mr-2", "Пример 2", "ход автора"],
-    ["mr-2-Grev2", "↳ Ревью 2", undefined],
   ]);
   assert.ok(others.items.every(({ session }) => session !== "Pdemo:Gshop"));
   await mock.close();
@@ -669,6 +667,45 @@ test("длинное название проекта справа укорачи
   };
   const waiting = renderPanels(state).sidePanel.blocks.find((block) => block.id === "waiting");
   assert.equal(waiting.items[0].trailing, "deckhouse-commercia… · 1 вопрос");
+});
+
+test("под MR строки только у сессий, которые спрашивают, работают или закончили ход; остальные во второй строке MR", () => {
+  const src = (data) => ({ data, error: null, okAt: START });
+  const { web_url: url } = mr(1);
+  const KINDS = { asks: { pendingQuestionCount: 1 }, working: { activity: "working" }, finished: { activity: "attention" }, idle: {}, asleep: { lifecycleState: "sleeping" } };
+  /** The second line of the MR, the rows under it and its menu, for sessions of these statuses. */
+  const shown = (statuses, { lost = false } = {}) => {
+    const sessions = statuses.map((status, i) => ({ session: `${lost ? "S1:" : ""}Pdemo:G${i}`, projectId: lost ? "S1:Pdemo" : "Pdemo", sessionId: `G${i}`, ...(lost && { machine: "S1" }), title: `G${i}`, role: "thread", activity: "idle", lifecycleState: "running", awaitingAnswer: false, lastActiveAt: "2026-01-10T09:00:00Z", work: null, ...KINDS[status] }));
+    const panels = renderPanels({
+      gitlab: src({ reviews: [], own: [{ id: 1, url, ref: "team/app!1", title: "Пример", updatedAt: "2026-01-10T08:00:00Z", draft: false, summary: {} }] }),
+      github: src(null), projects: src([]), sessions: src(lost ? [] : sessions),
+      machines: lost ? [{ id: "S1", name: "ulm-01-dev", error: "нет связи", projects: [], sessions, links: new Map() }] : [],
+      links: new Map(sessions.map(({ session }) => [session, [url]])), repos: [], canOpen: true, canStart: true, now: START,
+    });
+    assert.deepEqual(checkPanel(panels.sidebar, ALL), []);
+    const [row, ...under] = panels.sidePanel.blocks.flatMap(({ items = [] }) => items).filter(({ id }) => id?.startsWith("mr-1"));
+    return { line: row.subtitle.replace("app!1 · Мой MR · 4 ч", ""), under: under.map(({ title, trailing }) => [title, trailing].filter(Boolean).join(" | ")), menu: row.menu.map((item) => item.title).filter((title) => title.startsWith("Открыть сессию")) };
+  };
+  const lineAndRows = (...args) => { const { line, under } = shown(...args); return [line, under]; };
+
+  assert.deepEqual(lineAndRows(["asleep"]), [" · сессия спит", []]);
+  assert.deepEqual(lineAndRows(["idle"]), [" · сессия простаивает", []]);
+  for (const [status, n, words] of [["asleep", 2, "2 сессии спят"], ["asleep", 7, "7 сессий спят"], ["asleep", 21, "21 сессия спит"], ["idle", 2, "2 сессии простаивают"], ["idle", 5, "5 сессий простаивают"]]) assert.deepEqual(lineAndRows(Array(n).fill(status)), [` · ${words}`, []]);
+  for (const [n, words] of [[2, "2 неактивные сессии"], [7, "7 неактивных сессий"], [21, "21 неактивная сессия"]]) assert.deepEqual(lineAndRows(["idle", ...Array(n - 1).fill("asleep")]), [` · ${words}`, []]);
+  assert.deepEqual(lineAndRows(["asks", "working", "finished", "idle", "asleep"]), [" · ещё 2 неактивные", ["↳ G0 | 1 вопрос", "↳ G1 | работает", "↳ G2 | закончила ход"]]);
+  assert.deepEqual(lineAndRows(["working", "asks"]), ["", ["↳ G1 | 1 вопрос", "↳ G0 | работает"]]);
+  for (const [n, words] of [[1, "1 неактивная"], [5, "5 неактивных"], [21, "21 неактивная"]]) assert.equal(shown(["working", ...Array(n).fill("asleep")]).line, ` · ещё ${words}`);
+
+  const many = shown(Array(11).fill("asleep"));
+  assert.deepEqual([many.line, many.under, many.menu.length, many.menu[0]], [" · 11 сессий спят", [], 9, "Открыть сессию: G0 (спит)"]);
+  const busy = shown(Array(8).fill("working"));
+  assert.deepEqual([busy.line, busy.under.length, busy.under.at(-1)], ["", 7, "Ещё сессий: 2"]);
+
+  // Without a connection the last known state counts.
+  const lost = shown(["asks", "idle"], { lost: true });
+  assert.deepEqual([lost.line, lost.under, lost.menu], [" · ещё 1 неактивная", ["↳ G0 | ulm-01-dev · нет связи"], ["Открыть сессию: G0 (нет связи)", "Открыть сессию: G1 (нет связи)"]]);
+  assert.deepEqual(lineAndRows(["idle"], { lost: true }), [" · нет связи", []]);
+  assert.deepEqual(lineAndRows(["asleep", "asleep"], { lost: true }), [" · 2 неактивные сессии", []]);
 });
 
 test("badge: состояния, скрытые MR, ошибки, PATCH в моке и валидация схемы", async () => {

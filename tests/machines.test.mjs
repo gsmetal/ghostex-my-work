@@ -175,7 +175,7 @@ test("там есть координатор: он получает задачу
   await app.refreshMachines();
   assert.doesNotMatch(row("mr-2").subtitle, /у координатора/);
   assert.deepEqual(row("mr-2-S0h-Gwork"), { id: "mr-2-S0h-Gwork", title: "↳ Ребейз MR app!2", dot: "yellow", trailing: "build-01 · работает", action: { extension: { name: "open-remote", data: "S0h:P1:Gwork" } } });
-  assert.deepEqual([row("mr-2").action, titles(row("mr-2"))], [{ extension: { name: "open-remote", data: "S0h:P1:Gwork" } }, ["Открыть в GitLab", "Открыть сессию: Ребейз MR app!2"]]);
+  assert.deepEqual([row("mr-2").action, titles(row("mr-2"))], [{ extension: { name: "open-remote", data: "S0h:P1:Gwork" } }, ["Открыть в GitLab", "Открыть сессию: Ребейз MR app!2 (работает)"]]);
   assert.deepEqual(JSON.parse(await readFile(join(dir, "handed.json"), "utf8")).handed, {});
   assert.equal(world.inventory.S0h.sessions.length, 2);
   await close();

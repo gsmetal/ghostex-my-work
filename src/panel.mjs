@@ -139,7 +139,11 @@ export function sessionStateText(session) {
   return status === "asks" ? waitingText(session) : SESSION_STATE[status];
 }
 
+/** Rows under an MR. Only sessions worth a look get one; the others are told in the MR's second line. */
 const MAX_SESSIONS = 6;
+const ROW_STATUSES = new Set(["asks", "working", "finished"]);
+// The sessions in a menu: Ghostex takes 12 items, and an MR with sessions needs three for the page and hiding.
+const MENU_SESSIONS = 9;
 // Ghostex takes 12 items in a menu, and the others need up to five.
 const MAX_MACHINES = 7;
 // How long the panel shows what came of a start: a failure also goes with the next attempt.
@@ -288,7 +292,8 @@ const HIDDEN_HOW = { change: "скрыт до изменений", forever: "с�
 function mrMenu(item, state, { starts, hide }) {
   const open = !focusOf(item, state) ? [] : [
     { title: item.mr.github ? "Открыть в GitHub" : "Открыть в GitLab", icon: "external-link", action: pageOf(item.mr) },
-    ...item.sessions.slice(0, MAX_SESSIONS).map((session) => ({ title: clip(`Открыть сессию: ${session.title}`, 80), icon: "message", action: focus(session.session) })),
+    // The only way to a session without a row, so the item says what it is doing.
+    ...item.sessions.slice(0, MENU_SESSIONS).map((session) => ({ title: `Открыть сессию: ${clip(session.title, 50)} (${isLost(session, state) ? "нет связи" : sessionStateText(session)})`, icon: "message", action: focus(session.session) })),
   ];
   const handed = state.canOpen && handedTo(item, state);
   if (handed) open.push({ title: isThread(handed, state) ? "Открыть сессию" : "Открыть координатора", icon: "message", action: focus(handed) });
@@ -329,13 +334,27 @@ function mrRow(item, state, { id = item.id, session = noSession(item, state), wi
   return failed ? [row, drop({ id: `${id}-failed`, icon: "alert-triangle", title: clip(start.title), subtitle: clip(start.detail, 190), action: focus(state.canOpen && start.session) })] : [row];
 }
 
-/** An MR, then a row per linked session. */
+/** The end of the second line when no session of the MR has a row: short, without the computer. */
+function inactiveText({ sessions }, state) {
+  const n = sessions.length;
+  const states = sessions.map((session) => (isLost(session, state) ? "lost" : sessionStatus(session)));
+  if (n === 1) return states[0] === "lost" ? "нет связи" : `сессия ${SESSION_STATE[states[0]]}`;
+  const sessionsWord = plural(n, "сессия", "сессии", "сессий");
+  const [common] = states;
+  if (common !== "lost" && states.every((status) => status === common)) return `${n} ${sessionsWord} ${common === "asleep" ? plural(n, "спит", "спят", "спят") : plural(n, "простаивает", "простаивают", "простаивают")}`;
+  return `${n} ${plural(n, "неактивная", "неактивные", "неактивных")} ${sessionsWord}`;
+}
+
+/** An MR, then a row per linked session that asks, works or has finished its turn. */
 function mrRows(item, state, fits) {
-  const { kind, mr, sessions } = item;
-  const rows = mrRow(item, state, fits);
+  const active = item.sessions.filter((session) => ROW_STATUSES.has(sessionStatus(session)));
+  const rest = item.sessions.length - active.length;
+  // Without a session row the second line tells of the sessions.
+  const session = item.sessions.length === 0 ? noSession(item, state) : rest === 0 ? "" : active.length === 0 ? inactiveText(item, state) : `ещё ${rest} ${plural(rest, "неактивная", "неактивные", "неактивных")}`;
+  const rows = mrRow(item, state, { ...fits, session });
   // Rows of their own: Ghostex draws a session's live dot only on a session row.
-  const under = sessions.slice(0, MAX_SESSIONS).map((session) => sessionRow(session, state, `${item.id}-`, `↳ ${session.title}`, sessionStateText(session)));
-  if (sessions.length > MAX_SESSIONS) under.push({ id: `${item.id}-more`, icon: "dots", title: `Ещё сессий: ${sessions.length - MAX_SESSIONS}` });
+  const under = active.slice(0, MAX_SESSIONS).map((session) => sessionRow(session, state, `${item.id}-`, `↳ ${session.title}`, sessionStateText(session)));
+  if (active.length > MAX_SESSIONS) under.push({ id: `${item.id}-more`, icon: "dots", title: `Ещё сессий: ${active.length - MAX_SESSIONS}` });
   return [...rows, ...under];
 }
 

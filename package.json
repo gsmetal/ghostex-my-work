@@ -1,6 +1,6 @@
 {
   "name": "ghostex-my-work",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "private": true,
   "type": "module",
   "engines": { "node": ">=20" },
