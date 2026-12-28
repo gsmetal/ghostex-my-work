@@ -1,5 +1,6 @@
 // Sessions and starts on other computers, with a fake `ghostex` that keeps their projects in a file.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ import { createApp, readPreferences } from "../src/app.mjs";
 import { createGhostex } from "../src/ghostex.mjs";
 import { createHanded } from "../src/handed.mjs";
 import { createHidden } from "../src/hidden.mjs";
-import { cloneUrl, createMachines, folderFor, machineIdOf, placeFor, settingFor, targetOf } from "../src/machines.mjs";
+import { cloneUrl, createMachines, folderFor, hostFor, machineIdOf, placeFor, projectTask, settingFor, targetOf } from "../src/machines.mjs";
 import { startMock } from "./mock-ghostex.mjs";
 
 const MINUTE = 60_000;
@@ -26,7 +27,8 @@ const args = process.argv.slice(2);
 const dir = process.env.FAKE_DIR;
 fs.appendFileSync(dir + "/calls", JSON.stringify(args) + "\\n");
 const world = JSON.parse(fs.readFileSync(dir + "/world.json", "utf8"));
-const fail = (text) => { console.error(text); process.exit(1); };
+// Like the real one: with --json a refusal goes to stdout.
+const fail = (text) => { args.includes("--json") ? console.log(JSON.stringify({ error: text, ok: false }, null, 2)) : console.error(text); process.exit(1); };
 const answer = (value) => console.log(JSON.stringify({ ok: true, ...value }));
 const value = (name) => args[args.indexOf(name) + 1];
 if (args[0].startsWith("ghostex://")) process.exit(0);
@@ -40,15 +42,24 @@ if (args[0] === "computers") {
   answer(world.inventory[id]);
 } else if (name === "coordinator create") {
   if (world.mode === "refused") fail("No agent is configured.");
+  if (args.includes("--path")) fail("Agents can't use /api/addProjectPath on another computer.");
   const there = world.inventory[id];
-  const path = args.includes("--path") ? value("--path") : null;
-  const project = path ? { projectId: "Pnew", name: path.split("/").at(-1), path } : { projectId: value("--project-id") };
-  if (path) there.projects.push(project);
+  const project = { projectId: value("--project-id") };
   const session = { projectId: project.projectId, sessionId: "Gboss2", title: value("--title"), agentId: "claude", coordinatorRole: "coordinator", activity: "working", lifecycleState: "running", lastActiveAt: "2026-01-10T12:00:01Z" };
   there.sessions.push(session);
   fs.writeFileSync(dir + "/world.json", JSON.stringify(world));
   if (world.mode === "asleep") fail("Created coordinator " + id + ":" + project.projectId + ":Gboss2, but its agent did not start: x. Open it in Ghostex to retry; do not create another.");
   answer({ globalRef: id + ":" + project.projectId + ":Gboss2", firstMessage: "queued", session });
+} else if (name === "agents types") {
+  answer({ agents: (world.agents ?? ["codex", "claude"]).map((agentId) => ({ agentId, name: agentId })) });
+} else if (name === "agents create") {
+  if (world.mode === "refused") fail("That computer is in use. Nothing was started.");
+  const session = { projectId: value("--project-id"), sessionId: "Ghelper", title: value("--title"), agentId: args[2], activity: "working", lifecycleState: "running", lastActiveAt: "2026-01-10T12:00:01Z" };
+  world.inventory[id].sessions.push(session);
+  fs.writeFileSync(dir + "/world.json", JSON.stringify(world));
+  const globalRef = [id, session.projectId, session.sessionId].join(":");
+  if (world.mode === "undelivered") fail("Created session " + globalRef + ", but task delivery failed or is uncertain: x. Inspect this session and its queue; do not create another session to retry.");
+  answer({ globalRef });
 } else if (name === "agents send") {
   if (world.mode === "uncertain") fail("Message delivery failed or is uncertain: x Inspect chat and queue before retrying.");
   const session = world.inventory[id].sessions.find((row) => row.projectId === value("--project-id") && row.coordinatorRole === "coordinator");
@@ -181,25 +192,97 @@ test("там есть координатор: он получает задачу
   await close();
 });
 
-test("репозитория там нет: проект и координатор создаются рядом с остальными, клонирует координатор", async () => {
-  const { app, mock, calls, row, until, clock, close } = await setup();
+test("репозитория там нет: проект создаёт отдельная сессия, потом MR переходит к координатору", async () => {
+  const { app, mock, calls, row, until, clock, change, close } = await setup();
   mock.tap("mr-3", REBASE);
   await until(() => row("mr-3").badge === "отправляю");
-  assert.match(row("mr-3").subtitle, / · создаю координатора на build-01 · /);
+  assert.match(row("mr-3").subtitle, / · запускаю создание проекта на build-01 · /);
   await until(() => row("mr-3").badge === "запущено");
-  const [create] = await calls("coordinator create");
-  assert.deepEqual([value(create, "--computer"), value(create, "--path"), value(create, "--title"), create.includes("--start"), create.includes("--project-id")], ["S0h", "/home/me/work/new", "Координатор new", true, false]);
-  assert.match(value(create, "--task"), /\nНачни с папки проекта \/home\/me\/work\/new\. Если в ней уже этот репозиторий, работай с ним; если она пуста, клонируй в неё git@gitlab\.example:team\/new\.git; если в ней что-то другое, ничего не меняй и спроси меня\.\n/);
-  assert.deepEqual(row("mr-3").action, { extension: { name: "open-remote", data: "S0h:Pnew:Gboss2" } });
-  // Until it is cloned the project has no remote: the next task still goes to the same coordinator.
+  const [create, ...more] = await calls("agents create");
+  // Ghostex refuses to add a folder of another computer, so that is not even tried.
+  assert.deepEqual([more, await calls("coordinator"), await calls("agents send")], [[], [], []]);
+  assert.deepEqual([create[2], value(create, "--computer"), value(create, "--project-id"), value(create, "--title")], ["claude", "S0h", "P1", "Проект new"]);
+  const task = value(create, "--task");
+  assert.match(task, /git clone 'git@gitlab\.example:team\/new\.git' '\/home\/me\/work\/new'\. Если в ней что-то другое, ничего не меняй и спроси меня\.\n/);
+  assert.match(task, /\nghostex coordinator create --path '\/home\/me\/work\/new' --title 'Координатор new' --goal '.*' --start --task 'MR: /);
+  assert.match(task, new RegExp(`Не мержи, не аппрувь[^]*ghostex link add ${url("team/new", 3)} --session <сессия>`));
+  const helper = { extension: { name: "open-remote", data: "S0h:P1:Ghelper" } };
+  assert.deepEqual(row("mr-3").action, helper);
+
   clock.now += 4 * MINUTE;
   await app.publish();
+  assert.match(row("mr-3").subtitle, /^new!3 · создаётся проект на build-01 · /);
+  assert.ok(titles(row("mr-3")).includes("Открыть сессию"));
+  // Another click makes no second one.
+  mock.tap("mr-3", "На build-01: ещё одна сессия, ребейз");
+  await until(() => row("mr-3-failed"));
+  assert.deepEqual([row("mr-3-failed").title, row("mr-3-failed").action, (await calls("agents create")).length], ["Проект на build-01 ещё не создан", helper, 1]);
+
+  // It is done: the project is there, its coordinator works on the task.
+  const made = { ...boss, projectId: "Pnew", sessionId: "Gboss2", title: "Координатор new" };
+  const old = { projectId: "P1", sessionId: "Ghelper", title: "Проект new", agentId: "claude", activity: "idle", lifecycleState: "running", lastActiveAt: "2026-01-10T12:03:00Z" };
+  await change({ inventory: { S0h: { projects: PROJECTS, sessions: [boss, old] } } });
+  await app.refreshMachines();
+  clock.now += 11 * MINUTE;
+  await app.publish();
+  assert.match(row("mr-3").subtitle, /^new!3 · проект на build-01 ещё не создан · /);
+  await change({ inventory: { S0h: { projects: [...PROJECTS, project("Pnew", "team/new", "/home/me/work/new")], sessions: [boss, old, made] } } });
+  await app.refreshMachines();
+  assert.match(row("mr-3").subtitle, /^new!3 · у координатора на build-01 · /);
   mock.tap("mr-3", "На build-01: ещё одна сессия, ребейз");
   await until(async () => (await calls("agents send")).length === 1);
   assert.equal(value((await calls("agents send"))[0], "--project-id"), "Pnew");
   await until(() => row("mr-3").badge === "запущено");
-  assert.equal((await calls("coordinator create")).length, 1);
   await close();
+});
+
+test("создать там проект не удалось: причина под MR, а созданная сессия не запускается второй раз", async () => {
+  const press = async (options) => {
+    const made = await setup(options);
+    await made.change({ agents: options.agents });
+    made.mock.tap("mr-3", REBASE);
+    await made.until(() => made.row("mr-3-failed"));
+    const failed = made.row("mr-3-failed");
+    const seen = [failed.title, failed.subtitle, failed.action?.extension.data, remote(made.row("mr-3")).length];
+    await made.close();
+    return seen;
+  };
+  assert.deepEqual([
+    await press({ mode: "refused" }),
+    await press({ mode: "undelivered" }),
+    await press({ agents: [] }),
+    await press({ projects: [], sessions: [] }),
+  ], [
+    ["Сессия не создана", "Ghostex отказал: That computer is in use. Nothing was started.", undefined, 1],
+    ["Сессия создана, но задача могла не дойти", "Откройте её чат и проверьте", "S0h:P1:Ghelper", 0],
+    ["Сессия не создана", "На том компьютере не настроен ни один агент", undefined, 1],
+    ["На build-01 нет открытых проектов", "Запускать не в чем: откройте там в Ghostex любой проект и повторите", undefined, 1],
+  ]);
+});
+
+test("сессия, создающая проект, запускается в ближайшем проекте вокруг папки, иначе в соседнем", () => {
+  const at = (projectId, path, more = {}) => ({ projectId, path, repo: null, kind: "main", noProject: false, ...more });
+  const none = at("none", "/home/me/.local/none", { noProject: true });
+  const home = at("home", "/home/me");
+  const work = at("work", "/home/me/work");
+  const lib = at("lib", "/srv/lib", { repo: "h/team/lib" });
+  const app = at("app", "/home/me/work/app", { repo: "h/team/app" });
+  const host = (folder, ...projects) => hostFor(folder, { projects });
+  assert.deepEqual([
+    host("/home/me/work/new", none, home, lib, app, work),
+    host("/home/me/work/new", none, lib, app),
+    host("~/projects/new", none, home, lib),
+    host("/home/me/work/new", none, home, at("near", "/home/me/wor")),
+    host("/data/new", none),
+    host("/data/new"),
+  ], ["work", "app", "lib", "home", "none", null]);
+});
+
+test("команда для координатора выдерживает кавычки в тексте и домашнюю папку", async () => {
+  const text = projectTask({ url: "u", folder: "~/my code/new", clone: "c", title: "It's", goal: "$(x) `y`", task: "a 'b'\nc" });
+  const command = text.split("\n").slice(3).join("\n").replace(/\n3\. [^]*$/, "");
+  const { stdout } = spawnSync("/bin/sh", ["-c", command.replace(/^ghostex/, `'${process.execPath}' -e 'console.log(JSON.stringify(process.argv.slice(1)))' --`)], { encoding: "utf8", env: { HOME: "/h" } });
+  assert.deepEqual(JSON.parse(stdout), ["coordinator", "create", "--path", "/h/my code/new", "--title", "It's", "--goal", "$(x) `y`", "--start", "--task", "a 'b'\nc"]);
 });
 
 test("проект там есть, координатора нет: создаётся в этом проекте и без клонирования", async () => {
@@ -247,7 +330,7 @@ test("запуск там не удался: причина под MR, повт�
     await press({ mode: "asks" }),
     await press({ projects: [project("P2", "team/lib", "/srv/app")], preferences: { remoteFolder: "/srv/" } }),
   ], [
-    ["Координатор не создан", "Ghostex отказал, подробности в журнале", undefined, 1],
+    ["Координатор не создан", "Ghostex отказал: No agent is configured.", undefined, 1],
     ["Координатор создан, но агент не запустился", "Откройте его чат, чтобы запустить агента", "S0h:P1:Gboss2", 0],
     ["Задача не отправлена", "Ghostex не подтвердил доставку. Сначала проверьте чат координатора", undefined, 0],
     ["app!2 · задача ждёт, пока вы ответите координатору на build-01 · Мой MR · 4 ч", undefined, undefined, 0],
@@ -297,15 +380,17 @@ test("нет связи: пункта в меню нет, данные оста�
     assert.match(problem.subtitle, /^Показаны данные на \d\d:\d\d$/);
     assert.deepEqual([row("mr-2-S0h-Gwork").trailing, row("mr-2-S0h-Gwork").dot], ["build-01 · нет связи", "gray"]);
     assert.deepEqual([remote(row("mr-1")), row("in-S0h-P1").trailing], [[], "build-01 · нет связи"]);
-    assert.match(row("mr-3").subtitle, /у координатора на build-01/);
-    assert.equal(row("unstarted-S0h-Gboss2"), undefined);
+    assert.match(row("mr-3").subtitle, /создаётся проект на build-01/);
+    assert.equal(row("unstarted-S0h-Ghelper"), undefined);
   }
   await app.onEvent({ type: "panelAction", name: "start-remote", itemId: "mr-1", data: "S0h" });
   assert.match(logged.at(-1), /щелчок пропущен, с этим компьютером нет связи$/);
+  await app.publish();
+  assert.deepEqual([row("mr-1-failed").title, row("mr-1-failed").subtitle], ["Не запущено", "С этим компьютером нет связи"]);
   // Back again, and the coordinator is no longer there.
   await change({ computers: COMPUTERS, inventory: { S0h: { projects: PROJECTS, sessions: [boss] } } });
   await app.refreshMachines();
-  assert.deepEqual([block("problems"), remote(row("mr-1")), /у координатора/.test(row("mr-3").subtitle)], [undefined, ["На build-01: ревью"], false]);
+  assert.deepEqual([block("problems"), remote(row("mr-1")), /проект на build-01/.test(row("mr-3").subtitle)], [undefined, ["На build-01: ревью"], false]);
   // Agent access was turned off: the computer goes at once with its sessions.
   await change({ computers: [{ ...COMPUTERS[0], agentAccess: false }] });
   await app.refreshMachines();

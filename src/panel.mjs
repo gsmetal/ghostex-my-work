@@ -1,6 +1,6 @@
 // Draws the panel document (schemas/ghostex-sidebar-panel.schema.json) from the state.
 import { EXTENSION, normalizeUrl } from "./ghostex.mjs";
-import { allLinks, allSessions, coordinatorIn, machineById, machineIdOf, targetOf } from "./machines.mjs";
+import { allLinks, allSessions, coordinatorIn, isHelper, machineById, machineIdOf, targetOf } from "./machines.mjs";
 import { pageRepo, projectFor } from "./repos.mjs";
 import { UNDECIDED } from "./rules.mjs";
 import { buildWork, isWaitingSession, pendingQuestions, sessionKey, sessionStatus, startOffer, topMoves } from "./work.mjs";
@@ -155,14 +155,22 @@ const RUNNING = {
   project: { badge: "создаю проект", text: "создаю проект и координатора" },
   thread: { badge: "запускаю", text: "запускаю сессию у координатора" },
 };
-const runningOf = ({ running, machine, creates }, state) =>
-  running === "remote" ? { badge: "отправляю", text: `${creates ? "создаю координатора" : "отправляю задачу координатору"} ${onMachine(machine, state)}` } : RUNNING[running];
+const runningOf = ({ running, machine, creates, clones }, state) =>
+  running === "remote" ? { badge: "отправляю", text: `${clones ? "запускаю создание проекта" : creates ? "создаю координатора" : "отправляю задачу координатору"} ${onMachine(machine, state)}` } : RUNNING[running];
 
 export const refOf = (mr) => mr.ref.split("/").at(-1);
 const kindOf = ({ kind, mr }) => (kind === "review" ? "Ревью" : mr.github ? "Мой PR" : "Мой MR");
 /** The coordinator session that got the task of this MR, while it has no session of its own. */
 const handedTo = (item, state) => (item.sessions.length === 0 ? state.handed?.get(normalizeUrl(item.mr.url))?.session : undefined);
-const isThread = (ref, state) => allSessions(state).find(({ session }) => session === ref)?.role === "thread";
+const sessionOf = (ref, state) => allSessions(state).find(({ session }) => session === ref);
+const isThread = (ref, state) => sessionOf(ref, state)?.role === "thread";
+/** Where the task of an MR without a session of its own is. */
+function handedText(ref, state) {
+  if (isThread(ref, state)) return "сессия без связи с MR";
+  const session = sessionOf(ref, state);
+  if (!isHelper(session)) return `у координатора${placeOf(ref, state)}`;
+  return session.activity === "working" ? `создаётся проект${placeOf(ref, state)}` : `проект${placeOf(ref, state)} ещё не создан`;
+}
 const onMachine = (id, state) => `на ${clip(machineById(state, id)?.name ?? "другом компьютере", 40)}`;
 /** " на build-01" for a session of another computer. */
 const placeOf = (ref, state) => (machineIdOf(ref) ? ` ${onMachine(machineIdOf(ref), state)}` : "");
@@ -296,7 +304,7 @@ function mrMenu(item, state, { starts, hide }) {
     ...item.sessions.slice(0, MENU_SESSIONS).map((session) => ({ title: `Открыть сессию: ${clip(session.title, 50)} (${isLost(session, state) ? "нет связи" : sessionStateText(session)})`, icon: "message", action: focus(session.session) })),
   ];
   const handed = state.canOpen && handedTo(item, state);
-  if (handed) open.push({ title: isThread(handed, state) ? "Открыть сессию" : "Открыть координатора", icon: "message", action: focus(handed) });
+  if (handed) open.push({ title: isThread(handed, state) || isHelper(sessionOf(handed, state)) ? "Открыть сессию" : "Открыть координатора", icon: "message", action: focus(handed) });
   const menu = [...starts, ...open, ...(item.hidden ? [UNHIDE_ITEM] : hide ? HIDE_ITEMS : [])];
   return menu.length > 0 ? menu : undefined;
 }
@@ -314,7 +322,7 @@ function mrRow(item, state, { id = item.id, session = noSession(item, state), wi
     refOf(mr),
     // The user's own MRs are all theirs: GitLab lists them by author.
     item.kind === "review" && shortAuthor(mr) && clip(shortAuthor(mr), 40),
-    running?.text ?? start.done ?? (handed && (isThread(handed, state) ? "сессия без связи с MR" : `у координатора${placeOf(handed, state)}`)),
+    running?.text ?? start.done ?? (handed && handedText(handed, state)),
     item.hidden && HIDDEN_HOW[item.hidden],
     kindOf(item),
     mr.draft && item.state !== "draft" && "черновик",

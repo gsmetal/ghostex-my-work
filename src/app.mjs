@@ -1,10 +1,10 @@
 // Keeps the state of every source, polls them and publishes the panel when it changed.
 import { homedir } from "node:os";
 import { createCheckouts } from "./checkouts.mjs";
-import { createCoordinator, linkSession, mainCoordinator, normalizeUrl, notify, openSession, readSessionLinks, saveSetting, sendToCoordinator, startThread } from "./ghostex.mjs";
+import { createCoordinator, linkSession, mainCoordinator, normalizeUrl, notify, openSession, readSessionLinks, saveSetting, sendToCoordinator, startSession, startThread } from "./ghostex.mjs";
 import { createHanded } from "./handed.mjs";
 import { createHidden } from "./hidden.mjs";
-import { allSessions, cloneUrl, coordinatorIn, createMachines, machineById, machineIdOf, placeFor, settingFor } from "./machines.mjs";
+import { allSessions, cloneUrl, coordinatorIn, createMachines, hostFor, isHelper, machineById, machineIdOf, placeFor, projectTask, settingFor } from "./machines.mjs";
 import { HIDE_ACTIONS, THIS_COMPUTER, hasCoordinator, isStarted, isStarting, offerOf, refOf, renderPanels, startStatus, workOf } from "./panel.mjs";
 import { createRepos, pageRepo, projectFor } from "./repos.mjs";
 import { failure, isNetworkFailure, shortReason } from "./run.mjs";
@@ -181,6 +181,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
       lastRun.machines = now();
       const read = may("cli", "exec") ? await readMachines(state.machines, state.network) : { machines: [], network: null };
       Object.assign(state, read);
+      followHelpers();
       settleHanded();
       await publish();
     });
@@ -238,6 +239,17 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
   const settleHanded = (isOf = () => false) =>
     handed.settle({ items: allMrs(), isGone, isOf });
 
+  /** Once the project is there with its coordinator, the MR is with that one and no longer with the session that prepared it. */
+  function followHelpers() {
+    for (const [url, { session: ref }] of handed.entries) {
+      const machine = machineById(state, machineIdOf(ref));
+      if (!machine || machine.error || !isHelper(machine.sessions.find(({ session }) => session === ref))) continue;
+      const { projectId } = placeFor(url, machine, preferences.remoteFolder);
+      const coordinator = projectId && coordinatorIn(projectId, machine.sessions);
+      if (coordinator) handed.move(url, coordinator.session);
+    }
+  }
+
   /** Only a list that was just read proves that a session is gone; a computer without a connection proves nothing. */
   function isGone(ref) {
     const id = machineIdOf(ref);
@@ -282,10 +294,36 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
   const placeOn = (item, machine) => placeFor(item.mr.url, machine, preferences.remoteFolder);
   const ledOn = ({ projectId }, machine) => Boolean(projectId && coordinatorIn(projectId, machine.sessions));
 
+  /** The session that already prepares the project of this repository on that computer. */
+  const helperFor = (url, machine) =>
+    [...handed.entries]
+      .filter(([other]) => pageRepo(other) === pageRepo(normalizeUrl(url)))
+      .map(([, { session }]) => machine.sessions.find((row) => row.session === session))
+      .find(isHelper);
+
   /**
-   * Gives the MR to the main coordinator of its repository on another computer, creating the project
-   * and the coordinator first. Ghostex shows no folders of that computer and clones nothing there, so
-   * the new coordinator looks into its folder and clones by itself.
+   * Ghostex adds no projects on another computer: from here one can only start and message sessions. So a
+   * session in a project that is open there clones the repository and creates the project with its coordinator.
+   */
+  async function prepareProject(item, machine, { folder }) {
+    const { url } = item.mr;
+    const known = helperFor(url, machine);
+    if (known) throw Object.assign(failure(`Проект на ${machine.name} ещё не создан`, "Его создаёт эта сессия: посмотрите её чат или закройте её и повторите"), { session: known.session });
+    const host = hostFor(folder, machine);
+    if (!host) throw failure(`На ${machine.name} нет открытых проектов`, "Запускать не в чем: откройте там в Ghostex любой проект и повторите");
+    const { title, text } = offerOf(item);
+    const made = await startSession({
+      computer: machine.id,
+      projectId: host.split(":")[1],
+      title: `Проект ${pageRepo(url).split("/").at(-1)}`,
+      task: projectTask({ url, folder, clone: cloneUrl(url, machine), title: coordinatorTitle(url), goal: `${title}: ${url}`, task: [`MR: ${url}`, text, linkNote(url)].join("\n") }),
+    });
+    return { ...made, done: `создаётся проект на ${machine.name}` };
+  }
+
+  /**
+   * Gives the MR to the main coordinator of its repository on another computer, creating the coordinator
+   * and the project first.
    */
   async function startOnMachine(item, { id, name }) {
     const { mr } = item;
@@ -296,19 +334,24 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     const place = placeOn(item, machine);
     if (place.taken) throw failure(`Папка занята: ${place.folder}`, `На ${machine.name} это проект с другим репозиторием, укажите другую папку в настройках`);
     if (!place.projectId && !place.folder) throw failure("Проект не создан", "Из адреса MR не получается имя папки");
+    const settle = async ({ session, ...rest }) => {
+      handed.add(mr.url, session);
+      for (let i = 0; i < 2 && !allSessions(state).some((row) => row.session === session); i++) await refreshMachines();
+      return { session, ...rest };
+    };
+    if (!place.projectId) return settle(await prepareProject(item, machine, place));
     const { title, text } = offerOf(item);
+    // The project is there, but the repository is not in it yet.
     const clone = place.folder && `Начни с папки проекта ${place.folder}. Если в ней уже этот репозиторий, работай с ним; если она пуста, клонируй в неё ${cloneUrl(mr.url, machine)}; если в ней что-то другое, ничего не меняй и спроси меня.`;
     const request = {
       computer: machine.id,
-      projectId: place.projectId?.split(":")[1],
+      projectId: place.projectId.split(":")[1],
       title: coordinatorTitle(mr.url),
       task: [`MR: ${mr.url}`, clone, text, linkNote(mr.url)].filter(Boolean).join("\n"),
     };
     const led = ledOn(place, machine);
-    const { session, waits, problem } = await (led ? sendToCoordinator(request) : createCoordinator({ ...request, folder: place.folder, goal: `${title}: ${mr.url}` }));
-    handed.add(mr.url, session);
-    for (let i = 0; i < 2 && !allSessions(state).some((row) => row.session === session); i++) await refreshMachines();
-    return { session, problem, done: `задача ${waits ? "ждёт, пока вы ответите координатору" : "отправлена координатору"} на ${machine.name}` };
+    const { session, waits, problem } = await (led ? sendToCoordinator(request) : createCoordinator({ ...request, goal: `${title}: ${mr.url}` }));
+    return settle({ session, problem, done: `задача ${waits ? "ждёт, пока вы ответите координатору" : "отправлена координатору"} на ${machine.name}` });
   }
 
   const STARTS = {
@@ -342,11 +385,19 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     const item = tapped(rowId);
     const machine = kind === "remote" ? machineById(state, machineId) : undefined;
     const reason = refusal(item, kind, machine);
-    if (reason) return log(`${label}: ${item?.id ?? "MR без строки"}: щелчок пропущен, ${reason}`);
+    if (reason) {
+      log(`${label}: ${item?.id ?? "MR без строки"}: щелчок пропущен, ${reason}`);
+      // What runs already is on the row; any other reason has to be said.
+      if (!item || item.sessions.length > 0) return publish();
+      const last = startStatus(item, { ...state, now: now() });
+      if (!last.running && !isStarted(last)) state.starts.set(normalizeUrl(item.mr.url), { at: now(), title: "Не запущено", detail: `${reason[0].toUpperCase()}${reason.slice(1)}` });
+      return publish();
+    }
     log(`${label}: ${item.id}: начато`);
     const url = normalizeUrl(item.mr.url);
-    const creates = kind === "project" || (kind === "remote" && !ledOn(placeOn(item, machine), machine));
-    state.starts.set(url, { running: kind, creates, machine: machine?.id });
+    const place = kind === "remote" ? placeOn(item, machine) : null;
+    const creates = kind === "project" || (kind === "remote" && !ledOn(place, machine));
+    state.starts.set(url, { running: kind, creates, clones: Boolean(place && !place.projectId), machine: machine?.id });
     publish();
     const [result] = await Promise.all([job(item, machine).catch((error) => ({ session: error.session, problem: error })), new Promise((resolve) => setTimeout(resolve, hold))]);
     const { session, problem, done } = result;

@@ -54,19 +54,37 @@ export const EXTENSION = "ghostex-my-work";
 
 export const normalizeUrl = (url) => url.replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
 
-const cli = async (args, timeout = 15_000) => JSON.parse(await run("ghostex", [...args, "--json"], { timeout }));
+/** With --json Ghostex prints a refusal as `{ "ok": false, "error": "…" }` to stdout and leaves stderr empty. */
+function withReason(error) {
+  try {
+    const { error: reason } = JSON.parse(error.stdout);
+    if (typeof reason === "string" && reason) error.message = reason.replace(/\s+/g, " ").trim();
+  } catch {
+    // Not an answer of Ghostex: the message says what the program itself did.
+  }
+  return error;
+}
+
+const cli = async (args, timeout = 15_000) =>
+  JSON.parse(await run("ghostex", [...args, "--json"], { timeout }).catch((error) => { throw withReason(error); }));
 const cliLinks = (ref) => cli(["link", "list", "--session", ref]);
 
 /** The ref of a session; one on another computer keeps the id of that computer. */
 const refOf = ({ projectId, sessionId }, computer) => [computer, projectId, sessionId].filter(Boolean).join(":");
-/** "Created thread S0n:Pdemo:Gnew, but …": the session exists, and a retry would make a second one. */
+/** "Created thread S0n:Pdemo:Gnew, but …", also without a word for the kind: the session exists, and a retry would make a second one. */
 function madeIn(error, computer) {
-  const ref = /(?:Created|Started) (?:coordinator|thread) \S*?([\w-]+:[\w-]+), but/.exec(error.message)?.[1];
+  const ref = /(?:Created|Started) (?:\w+ )?\S*?([\w-]+:[\w-]+), but/.exec(error.message)?.[1];
   return ref && computer ? `${computer}:${ref}` : ref;
 }
+const REASON_MAX = 160;
 function refusalOf(error) {
   if (error.code === "ENOENT") return "программа ghostex не найдена";
-  return /No thread started: every/.test(error.message) ? "У всех аккаунтов агента исчерпан лимит" : "Ghostex отказал, подробности в журнале";
+  const { message } = error;
+  if (/No thread started: every/.test(message)) return "У всех аккаунтов агента исчерпан лимит";
+  if (/can't use \/?\S+.* on another computer|Agents on another computer can't use/.test(message)) return "Ghostex не разрешает расширениям делать это на другом компьютере";
+  if (/^Command failed/.test(message)) return "Ghostex отказал и не назвал причину";
+  // Its own words, in English, say more than a place to look for them.
+  return `Ghostex отказал: ${message.length > REASON_MAX ? `${message.slice(0, REASON_MAX - 1).trimEnd()}…` : message}`;
 }
 
 /**
@@ -106,6 +124,26 @@ export async function sendToCoordinator({ computer, projectId, title, task }, ti
     const unsure = error.timedOut || /is uncertain/.test(error.message);
     const reason = unsure ? "Ghostex не подтвердил доставку. Сначала проверьте чат координатора" : refusalOf(error);
     throw Object.assign(failure("Задача не отправлена", reason), { cause: error, unsure });
+  }
+}
+
+/**
+ * Starts an ordinary session in a project of another computer with its task, on Claude or, without it,
+ * the first agent there. Resolves like `createCoordinator`.
+ */
+export async function startSession({ computer, projectId, title, task }, timeout = 120_000) {
+  try {
+    const { agents = [] } = await cli(["agents", "types", "--computer", computer]);
+    const agent = agents.find(({ agentId }) => agentId === "claude") ?? agents[0];
+    if (!agent) throw Object.assign(failure("Сессия не создана", "На том компьютере не настроен ни один агент"), { final: true });
+    const { globalRef, session } = await cli(["agents", "create", agent.agentId, "--computer", computer, "--project-id", projectId, "--title", title, "--task", task], timeout);
+    return { session: globalRef ?? session.globalRef ?? refOf(session, computer), problem: null };
+  } catch (error) {
+    if (error.final) throw error;
+    const session = madeIn(error, computer);
+    if (session) return { session, problem: Object.assign(failure("Сессия создана, но задача могла не дойти", "Откройте её чат и проверьте"), { cause: error }) };
+    const reason = error.timedOut ? "Ghostex не ответил за две минуты. Сначала проверьте, не появилась ли там сессия" : refusalOf(error);
+    throw Object.assign(failure("Сессия не создана", reason), { cause: error, unsure: error.timedOut });
   }
 }
 

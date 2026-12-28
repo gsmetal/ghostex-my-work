@@ -25,7 +25,8 @@ const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_DIR + "/calls", JSON.stringify(args) + "\\n");
 const mode = process.env.FAKE_MODE;
-const fail = (text) => { console.error(text); process.exit(1); };
+// Like the real one: with --json a refusal goes to stdout.
+const fail = (text) => { args.includes("--json") ? console.log(JSON.stringify({ error: text, ok: false }, null, 2)) : console.error(text); process.exit(1); };
 const answer = (value, after = 0) => setTimeout(() => console.log(JSON.stringify({ ok: true, ...value })), after);
 const made = { projectId: "Pnew", sessionId: "Gboss2" };
 const thread = { globalRef: "S0n:Pdemo:Gnew", projectId: "Pdemo", sessionId: "Gnew", title: "x" };
@@ -315,7 +316,7 @@ test("координатор не создан, создан без агента
     return made;
   };
   const refused = await press("refused");
-  assert.deepEqual([refused.row("mr-2-failed").title, refused.row("mr-2-failed").subtitle, titles(refused.row("mr-2"))], ["Координатор не создан", "Ghostex отказал, подробности в журнале", [REBASE]]);
+  assert.deepEqual([refused.row("mr-2-failed").title, refused.row("mr-2-failed").subtitle, titles(refused.row("mr-2"))], ["Координатор не создан", "Ghostex отказал: gxserver: no agent is configured", [REBASE]]);
   await refused.close();
   for (const [mode, reason, title] of [["asleep", "координатор создан, но агент не запустился", "Координатор создан, но агент не запустился"], ["silent", "координатор создан без задачи", "Координатор создан без задачи"]]) {
     const made = await press(mode);

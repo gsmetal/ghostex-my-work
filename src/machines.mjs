@@ -51,6 +51,7 @@ function toProject(id, { projectId, name, path = "", gitRemoteOriginUrl, gitRepo
     repo: remoteRepo(origin),
     kind: gitRepositoryRootPath && gitRepositoryRootPath !== path ? "inside" : "main",
     empty: !origin && !isNoProject,
+    noProject: Boolean(isNoProject),
   };
 }
 
@@ -190,6 +191,20 @@ export function placeFor(url, machine, setting) {
   return { projectId: there?.empty ? there.projectId : null, folder, taken: Boolean(there && !there.empty) };
 }
 
+/**
+ * The project of that computer to start a session in that puts the repository into `folder`: the nearest
+ * one around the folder, else one of a neighbouring repository, else any. Null when nothing is open there.
+ */
+export function hostFor(folder, { projects }) {
+  const around = projects.filter(({ path, noProject }) => !noProject && folder.startsWith(`${path}/`)).sort((a, b) => b.path.length - a.path.length);
+  const repos = projects.filter(({ repo, kind }) => repo && kind === "main");
+  const found = around[0] ?? repos.find(({ path }) => posix.dirname(path) === posix.dirname(folder)) ?? repos[0] ?? projects.find(({ noProject }) => noProject) ?? projects[0];
+  return found?.projectId ?? null;
+}
+
+/** The session that prepares the project of an MR there, not a coordinator or a thread of one. */
+export const isHelper = (session) => session?.role === "session" && Boolean(session.machine);
+
 const PREFIX = /^(?:ssh:\/\/(?:[\w.-]+@)?[\w.-]+(?::\d+)?\/|(?:[\w.-]+@)[\w.-]+:)/;
 
 /** The clone address, by SSH when that computer already uses it for this host. */
@@ -198,3 +213,13 @@ export function cloneUrl(url, { projects }) {
   const known = projects.find(({ repo, origin }) => repo?.split("/")[0] === host && PREFIX.test(origin));
   return `${known ? PREFIX.exec(known.origin)[0] : `https://${host}/`}${path.join("/")}.git`;
 }
+
+/** One shell word; a leading "~/" stays outside the quotes, where the shell still expands it. */
+const quoted = (text) => (text.startsWith("~/") ? `~/${quoted(text.slice(2))}` : `'${text.replaceAll("'", "'\\''")}'`);
+
+/** The task of the session that makes the repository a project there; `task` is for the new coordinator. */
+export const projectTask = ({ url, folder, clone, title, goal, task }) => `Подготовь проект Ghostex для MR ${url} и передай работу его координатору. Сам MR не разбирай.
+1. Папка проекта: ${folder}. Если в ней уже этот репозиторий (проверь git remote), работай с ним. Если папки нет или она пуста, выполни: git clone ${quoted(clone)} ${quoted(folder)}. Если в ней что-то другое, ничего не меняй и спроси меня.
+2. Когда репозиторий на месте, выполни один раз эту команду, ничего в ней не меняя. Она добавит папку как проект и отправит координатору задачу:
+ghostex coordinator create --path ${quoted(folder)} --title ${quoted(title)} --goal ${quoted(goal)} --start --task ${quoted(task)}
+3. Других папок, worktree и проектов не создавай. Если что-то не получилось, напиши причину и спроси меня, что делать.`;

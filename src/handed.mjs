@@ -17,6 +17,12 @@ export function createHanded({ dir = process.env.GHOSTEX_EXTENSION_DATA_DIR, log
     save();
   }
 
+  /** The task went on to another session. The time stays: it tells which sessions began after the click. */
+  function move(url, session) {
+    entries.set(normalizeUrl(url), { ...entries.get(normalizeUrl(url)), session });
+    save();
+  }
+
   /**
    * Drops the marks that no longer hold: the MR has a session of its own, its coordinator is gone, or
    * it left the lists. `isGone` tells whether a session is surely not there any more; `isOf` tells which addresses a source that was just read in full answers for.
@@ -34,5 +40,5 @@ export function createHanded({ dir = process.env.GHOSTEX_EXTENSION_DATA_DIR, log
     if (dirty) save();
   }
 
-  return { entries, add, settle };
+  return { entries, add, move, settle };
 }

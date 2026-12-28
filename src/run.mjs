@@ -44,7 +44,7 @@ export function run(command, args, { env = {}, timeout = 25_000 } = {}) {
     execFile(command, args, { env: childEnv(env), timeout, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);
       const text = stderr.replace(/\s+/g, " ").replace(/^ ?ERROR /, "").trim();
-      reject(Object.assign(new Error(text || error.message), { command, code: error.code, timedOut: error.killed === true }));
+      reject(Object.assign(new Error(text || error.message), { command, code: error.code, timedOut: error.killed === true, stdout }));
     });
   });
 }
