@@ -51,7 +51,7 @@ function fakeGitlab({ reviews = [], own = [] }) {
   return fake;
 }
 
-async function setup({ gitlab = fakeGitlab({ reviews: [mr(1)], own: [mr(2)] }), githubApi, origins = { demo: "git@github.com:acme/lib.git" }, readLinks = async () => ({ links: { items: [] } }), mock = {}, dir } = {}) {
+async function setup({ gitlab = fakeGitlab({ reviews: [mr(1)], own: [mr(2)] }), githubApi, origins = { demo: "git@github.com:acme/lib.git" }, readLinks = async () => ({ links: { items: [] } }), mock = {}, questions = new Map(), dir } = {}) {
   const clock = { now: START };
   dir ??= await mkdtemp(join(dataRoot, "app-"));
   const ghostexMock = await startMock(mock);
@@ -66,6 +66,7 @@ async function setup({ gitlab = fakeGitlab({ reviews: [mr(1)], own: [mr(2)] }), 
     }),
     log: quiet,
     readLinks,
+    questionsOf: async () => questions,
     readMachines: async () => ({ machines: [], network: null }),
     readRepos: createRepos({ originOf: async (path) => origins[path.split("/").at(-1)] ?? "", kindOf: async () => "main" }),
     now: () => clock.now,

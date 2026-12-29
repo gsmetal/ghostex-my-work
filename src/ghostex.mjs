@@ -197,6 +197,16 @@ export const linkSession = (url, session) => cli(["link", "add", url, "--session
 /** A row under the bell in the title bar; a click on it opens the session. */
 export const notify = ({ title, body, session }) => cli(["notify", "--title", title, "--body", body, "--session-id", session]);
 
+/** Those of these questions of a session that exist, open or not. Ghostex refuses for a session of another computer. */
+export async function readQuestions(ref, tags) {
+  try {
+    return (await cli(["question", "show", tags.join("."), "--session", ref])).questions ?? [];
+  } catch (error) {
+    if (/^Ghostex has nothing tagged/.test(error.message)) return [];
+    throw error;
+  }
+}
+
 /** The MR addresses a session is linked to by itself, not through a thread of its. */
 export const pullUrls = (links) => (links?.items ?? []).filter(({ kind, source, url }) => kind === "pullRequest" && source !== "thread" && url).map(({ url }) => url);
 

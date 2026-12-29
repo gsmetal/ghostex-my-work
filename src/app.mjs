@@ -6,9 +6,10 @@ import { createHanded } from "./handed.mjs";
 import { createHidden } from "./hidden.mjs";
 import { allSessions, cloneUrl, coordinatorIn, createMachines, hostFor, isHelper, machineById, machineIdOf, placeFor, projectTask, settingFor } from "./machines.mjs";
 import { HIDE_ACTIONS, THIS_COMPUTER, hasCoordinator, isStarted, isStarting, offerOf, refOf, renderPanels, startStatus, workOf } from "./panel.mjs";
+import { createQuestions } from "./questions.mjs";
 import { createRepos, pageRepo, projectFor } from "./repos.mjs";
 import { failure, isNetworkFailure, shortReason } from "./run.mjs";
-import { sessionStatus } from "./work.mjs";
+import { pendingQuestions, sessionStatus } from "./work.mjs";
 
 const DEFAULTS = { gitlabHost: "gitlab.com", gitlabMinutes: 1.5, github: true, checkoutFolders: "~/projects", remoteFolder: "", defaultMachine: "" };
 const LINKS_MS = 3 * 60_000;
@@ -55,9 +56,9 @@ export function readPreferences(preferences = {}) {
 const source = () => ({ data: null, error: null, okAt: null, misses: 0 });
 const POLLED = new Set(["gitlab", "github"]);
 
-export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRepos = createRepos(), now = Date.now, hidden = createHidden({ log, now }), handed = createHanded({ log, now }), checkouts = createCheckouts(), readMachines = createMachines({ log, now }), hold = HOLD_MS }) {
+export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRepos = createRepos(), now = Date.now, hidden = createHidden({ log, now }), handed = createHanded({ log, now }), checkouts = createCheckouts(), questionsOf = createQuestions({ log, now }), readMachines = createMachines({ log, now }), hold = HOLD_MS }) {
   // `starts`: normalized MR address -> { running: "project" | "thread" | "remote" } or what came of the last start.
-  const state = { hidden: hidden.entries, handed: handed.entries, starts: new Map(), sessions: source(), projects: source(), machines: [], network: null, defaultMachine: "", pickFailed: false, gitlab: source(), github: source(), links: null, repos: null, canOpen: true, canStart: true, canCreate: true, missing: [] };
+  const state = { hidden: hidden.entries, handed: handed.entries, starts: new Map(), sessions: source(), projects: source(), questions: new Map(), machines: [], network: null, defaultMachine: "", pickFailed: false, gitlab: source(), github: source(), links: null, repos: null, canOpen: true, canStart: true, canCreate: true, missing: [] };
   let preferences = readPreferences();
   // null while Ghostex hasn't told the grants: then everything is tried and may be refused.
   let granted = null;
@@ -166,6 +167,15 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     once("sessions", async () => {
       await load("sessions", "Сессии", async () => ({ data: await ghostex.sessions() }));
       settleHanded();
+      await publish();
+    });
+
+  /** What the sessions of this computer ask. Not a part of `refreshSessions`, which others wait for. */
+  const refreshQuestions = () =>
+    once("questions", async () => {
+      const asking = may("cli", "exec") ? (state.sessions.data ?? []).filter((session) => pendingQuestions(session) > 0) : [];
+      if (asking.length === 0 && state.questions.size === 0) return;
+      state.questions = await questionsOf(new Map(asking.map((session) => [session.session, pendingQuestions(session)])));
       await publish();
     });
 
@@ -462,7 +472,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     // Another computer may take long to answer, and nothing here waits for it.
     const machines = refreshMachines();
     await Promise.all([refreshSessions(), refreshProjects()]);
-    await Promise.all([refreshLinks(), refreshGitlab(), refreshGithub(), machines]);
+    await Promise.all([refreshLinks(), refreshQuestions(), refreshGitlab(), refreshGithub(), machines]);
   }
 
   /** Runs what is due; called every few seconds. */
@@ -479,6 +489,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     if (due("machines", machinesBusy() ? MACHINES_BUSY_MS : every)) jobs.push(refreshMachines());
     if (due("links", LINKS_MS)) jobs.push(refreshLinks());
     else if (changed.size > 0) jobs.push(refreshChangedLinks());
+    jobs.push(refreshQuestions());
     // The ages and what the panel says about a start change with time, without any event.
     if (state.starts.size > 0 || handed.entries.size > 0 || due("panel", AGES_MS)) jobs.push(publish());
     await Promise.all(jobs);
@@ -489,7 +500,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
   function sessionsSoon() {
     sessionsTimer ??= setTimeout(() => {
       sessionsTimer = null;
-      refreshSessions().then(refreshChangedLinks);
+      refreshSessions().then(() => Promise.all([refreshChangedLinks(), refreshQuestions()]));
     }, SESSIONS_DELAY_MS);
   }
 

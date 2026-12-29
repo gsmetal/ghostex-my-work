@@ -65,6 +65,10 @@ if (args[0] === "computers") {
   const session = world.inventory[id].sessions.find((row) => row.projectId === value("--project-id") && row.coordinatorRole === "coordinator");
   const globalRef = [id, session.projectId, session.sessionId].join(":");
   answer({ status: "pending", queuedReason: world.mode === "asks" ? "waitingForAnswer" : undefined, recipient: { globalRef }, mainCoordinator: { globalRef } });
+} else if (name === "question show") {
+  const found = (world.questions ?? []).filter(({ tag }) => args[2].split(".").includes(tag));
+  if (found.length === 0) fail("Ghostex has nothing tagged " + args[2] + " in this chat.");
+  answer({ questions: found, missing: [] });
 } else if (name === "extensions state") {
   if (world.mode === "readonly") fail("The settings can't be written.");
   const [, key, text] = /^preferences\\.(\\w+)=(.*)$/.exec(value("--set"));
@@ -363,6 +367,25 @@ test("все удалённые сессии в списке: ждущая, ра
   assert.deepEqual(await calls("ghostex://"), [["ghostex://session/S0h:P1:Gwork"]]);
   await app.onEvent({ type: "panelAction", name: "open-remote", data: "S0h:P1:Gother" });
   assert.deepEqual([(await calls("ghostex://")).length, logged.at(-1)], [1, "Открыть сессию: щелчок пропущен, такой сессии нет"]);
+  await close();
+});
+
+test("текст вопроса местной сессии читается у Ghostex и уходит вместе с вопросом", async () => {
+  const { app, mock, change, calls, clock, block, close } = await setup({ sessions: [] });
+  const local = { session: "P1:Gboss", projectId: "P1", sessionId: "Gboss", title: "Главный", role: "coordinator", activity: "idle", lifecycleState: "running", pendingQuestionCount: 1, lastActiveAt: "2026-01-10T09:00:00Z", work: null };
+  await change({ questions: [{ tag: "Q3", title: "Смержить?", state: "answered" }, { tag: "Q4", title: "Опубликовать?", state: "open" }] });
+  mock.sessions = [local];
+  await app.refreshSessions();
+  await app.tick();
+  assert.deepEqual(block("waiting").items.map(({ id, title }) => [id, title]), [["s-Gboss", "Координатор: Главный"], ["q-Gboss-Q4", "Опубликовать?"]]);
+  assert.deepEqual((await calls("question show"))[0].slice(-3), ["--session", "P1:Gboss", "--json"]);
+  const read = (await calls("question show")).length;
+  mock.sessions = [{ ...local, pendingQuestionCount: 0 }];
+  clock.now += 60_000;
+  await app.refreshSessions();
+  await app.tick();
+  assert.equal(block("waiting"), undefined);
+  assert.equal((await calls("question show")).length, read);
   await close();
 });
 

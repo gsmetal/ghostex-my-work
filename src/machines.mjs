@@ -3,6 +3,7 @@
 // computers may have the same project and session ids.
 import { posix } from "node:path";
 import { listComputers, listInventory, pullUrls } from "./ghostex.mjs";
+import { questionsInPanel } from "./questions.mjs";
 import { pageRepo, projectFor, remoteRepo } from "./repos.mjs";
 import { shortReason } from "./run.mjs";
 
@@ -55,7 +56,7 @@ function toProject(id, { projectId, name, path = "", gitRemoteOriginUrl, gitRepo
   };
 }
 
-function toMachine({ serverId: id, name }, { projects = [], sessions = [] }) {
+function toMachine({ serverId: id, name }, { projects = [], sessions = [], extensionPanels }) {
   const agents = sessions.filter(({ agentId, isDraft }) => agentId && !isDraft);
   return {
     id,
@@ -63,11 +64,12 @@ function toMachine({ serverId: id, name }, { projects = [], sessions = [] }) {
     projects: projects.filter(({ pathState }) => !pathState || pathState === "available").map((project) => toProject(id, project)),
     sessions: agents.map((session) => toSession(id, session)),
     links: new Map(agents.map((session) => [`${id}:${session.projectId}:${session.sessionId}`, pullUrls(session.links)])),
+    questions: new Map(agents.map(({ projectId, sessionId }) => [`${id}:${projectId}:${sessionId}`, questionsInPanel(extensionPanels, sessionId)])),
   };
 }
 
 const NO_CONNECTION = "нет связи";
-const NOTHING = { projects: [], sessions: [], links: new Map(), okAt: null };
+const NOTHING = { projects: [], sessions: [], links: new Map(), questions: new Map(), okAt: null };
 const reasonOf = (error) => (error.timedOut || /connect/i.test(error.message) ? NO_CONNECTION : shortReason(error));
 
 /**

@@ -1,6 +1,7 @@
 // Draws the panel document (schemas/ghostex-sidebar-panel.schema.json) from the state.
 import { EXTENSION, normalizeUrl } from "./ghostex.mjs";
 import { allLinks, allSessions, coordinatorIn, isHelper, machineById, machineIdOf, targetOf } from "./machines.mjs";
+import { questionRowId } from "./questions.mjs";
 import { pageRepo, projectFor } from "./repos.mjs";
 import { UNDECIDED } from "./rules.mjs";
 import { buildWork, isWaitingSession, pendingQuestions, sessionKey, sessionStatus, startOffer, topMoves } from "./work.mjs";
@@ -361,7 +362,7 @@ function mrRows(item, state, fits) {
   const session = item.sessions.length === 0 ? noSession(item, state) : rest === 0 ? "" : active.length === 0 ? inactiveText(item, state) : `ещё ${rest} ${plural(rest, "неактивная", "неактивные", "неактивных")}`;
   const rows = mrRow(item, state, { ...fits, session });
   // Rows of their own: Ghostex draws a session's live dot only on a session row.
-  const under = active.slice(0, MAX_SESSIONS).map((session) => sessionRow(session, state, `${item.id}-`, `↳ ${session.title}`, sessionStateText(session)));
+  const under = active.slice(0, MAX_SESSIONS).flatMap((session) => [sessionRow(session, state, `${item.id}-`, `↳ ${session.title}`, sessionStateText(session)), ...questionRows(session, state)]);
   if (active.length > MAX_SESSIONS) under.push({ id: `${item.id}-more`, icon: "dots", title: `Ещё сессий: ${active.length - MAX_SESSIONS}` });
   return [...rows, ...under];
 }
@@ -377,6 +378,20 @@ function sessionRow(session, state, prefix, title, trailing, { named = true, pro
   const text = [project, named && clip(machineById(state, session.machine)?.name ?? session.machine, 24), lost ? named && "нет связи" : trailing].filter(Boolean).join(" · ");
   const dot = lost ? "gray" : session.awaitingApproval ? "red" : DOT[sessionStatus(session)];
   return drop({ ...row, dot, trailing: text, action: focus(state.canOpen && session.session) });
+}
+
+/** What a session asks, under its row: a click on a session of another computer only offers to open it. */
+function questionRows(session, state) {
+  if (pendingQuestions(session) === 0 || isLost(session, state)) return [];
+  const questions = (session.machine ? machineById(state, session.machine)?.questions : state.questions)?.get(session.session) ?? [];
+  const row = (id, icon, title, trailing) => drop({ id: questionRowId(sessionKey(session), id), icon, title: clip(title), trailing, action: focus(state.canOpen && session.session) });
+  if (questions.length === 0) return session.machine ? [row("inbox", "inbox", "Текст вопроса: Inbox Ghostex, раздел Pings")] : [];
+  return questions.map(({ id, title, others, rest, drawn }) => {
+    const icon = id === "more" ? "dots" : "help";
+    if (drawn) return row(id, icon, drawn.title, drawn.trailing && clip(drawn.trailing, 40));
+    if (rest) return row(id, icon, `Ещё вопросов: ${rest}`);
+    return row(id, icon, title, others > 0 ? `и ещё ${others}` : undefined);
+  });
 }
 
 const findProject = (state, projectId) => [...(state.projects.data ?? []), ...(state.machines ?? []).flatMap(({ projects }) => projects)].find((project) => project.projectId === projectId);
@@ -432,14 +447,14 @@ function itemRows(group, items, state, fits) {
   if (group === "idle") return idleRows(items, state);
   return items.flatMap((item) => {
     // The coordinators that pass on a question of this work's thread.
-    const relays = (item.coordinators ?? []).map((session) => sessionRow(session, state, "s-", `↳ ${standaloneTitle(session)}`, waitingText(session)));
+    const relays = (item.coordinators ?? []).flatMap((session) => [sessionRow(session, state, "s-", `↳ ${standaloneTitle(session)}`, waitingText(session)), ...questionRows(session, state)]);
     if (item.kind !== "session") return [...mrRows(item, state, fits), ...relays];
     if (item.unstarted) return [unstartedRow(item, state)];
     const [session] = item.sessions;
     const waiting = group === "waiting";
     // A waiting row leaves an unknown project out. The name is short so that the title keeps its room.
     const name = waiting ? findProject(state, session.projectId)?.title : projectTitle(state, session.projectId);
-    return [sessionRow(session, state, "s-", standaloneTitle(session), waiting ? waitingText(session) : undefined, { project: name && clip(name, 20) }), ...relays];
+    return [sessionRow(session, state, "s-", standaloneTitle(session), waiting ? waitingText(session) : undefined, { project: name && clip(name, 20) }), ...(waiting ? questionRows(session, state) : []), ...relays];
   });
 }
 
