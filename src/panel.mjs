@@ -310,6 +310,23 @@ function mrMenu(item, state, { starts, hide }) {
   return menu.length > 0 ? menu : undefined;
 }
 
+// A row is one line that Ghostex cuts at the width of the sidebar.
+const LINE = 45;
+const isLong = ({ detail }) => detail.length > LINE;
+const WHY_MAX = 1500;
+
+/** A text block draws Markdown: a word with its signs, like SOME_NAME, goes as code. */
+const literal = (text) =>
+  text.split(/(`[^`]*`)/).map((part, i) => (i % 2 ? part : part.replace(/[^\s()`]*[*_[\]][^\s()`]*/g, "`$&`"))).join("");
+
+/** The reasons of failed starts that don't fit into their rows, in full: only a text block wraps its lines. */
+function whyBlock(id, items, state) {
+  const failed = items.filter(({ mr }) => mr).map((item) => [refOf(item.mr), startStatus(item, state)]).filter(([, start]) => start.title && isLong(start));
+  if (failed.length === 0) return [];
+  const text = failed.map(([ref, { title, detail }]) => `**${ref}: ${literal(lowerFirst(title))}**\n\n${literal(clip(detail, WHY_MAX))}`).join("\n\n");
+  return [{ id: `${id}-why`, type: "text", text: [...text].slice(0, 4000).join("") }];
+}
+
 /** An MR in two lines and, under it, why its start failed; `session` is what the two lists say differently. */
 function mrRow(item, state, { id = item.id, session = noSession(item, state), withStart = true, withHide = true } = {}) {
   const { mr } = item;
@@ -340,7 +357,7 @@ function mrRow(item, state, { id = item.id, session = noSession(item, state), wi
     action: focus(focusOf(item, state)) ?? pageOf(mr),
     menu: mrMenu(item, state, { starts: withStart ? startsOf(item, state) : [], hide: withHide }),
   });
-  return failed ? [row, drop({ id: `${id}-failed`, icon: "alert-triangle", title: clip(start.title), subtitle: clip(start.detail, 190), action: focus(state.canOpen && start.session) })] : [row];
+  return failed ? [row, drop({ id: `${id}-failed`, icon: "alert-triangle", title: clip(start.title), subtitle: clip(start.detail, 190), action: focus(state.canOpen && start.session) ?? (isLong(start) ? { openView: EXTENSION } : undefined) })] : [row];
 }
 
 /** The end of the second line when no session of the MR has a row: short, without the computer. */
@@ -502,12 +519,12 @@ function topBlock(groups, state) {
 function groupBlock(id, items, state, fits) {
   if (items.length === 0) return [];
   const { title, folded } = GROUPS[id];
-  return [{ id, type: "rows", title: `${title} (${items.length})`, folded, items: itemRows(id, items, state, fits) }];
+  return [...whyBlock(id, items, state), { id, type: "rows", title: `${title} (${items.length})`, folded, items: itemRows(id, items, state, fits) }];
 }
 
 /** Says once where the menu is and what it can do. */
 function menuHint(blocks) {
-  const actions = blocks.flatMap(({ items }) => items).flatMap(({ menu = [] }) => menu.map(({ action }) => action));
+  const actions = blocks.flatMap(({ items = [] }) => items).flatMap(({ menu = [] }) => menu.map(({ action }) => action));
   const can = [actions.some(({ newAgent, messageCoordinator, extension = "" }) => newAgent || messageCoordinator || extension.name === "start-remote" || String(extension).startsWith("start-")) && "запуск сессии", actions.some(({ extension }) => extension === "hide") && "скрыть"].filter(Boolean);
   return can.length > 0 ? `Правая кнопка на MR: ${can.join(", ")}` : undefined;
 }

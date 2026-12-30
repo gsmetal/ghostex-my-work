@@ -18,6 +18,9 @@ const START = Date.parse("2026-01-10T12:00:00Z");
 const root = await mkdtemp(join(tmpdir(), "my-work-machines-"));
 after(() => rm(root, { recursive: true }));
 
+// Longer than a row and than what the panel used to keep of it.
+const REFUSAL = `Not started. SOME_SETTING of *that* computer forbids it: ${"one more reason, ".repeat(20)}and \`the last word\`.`;
+
 // The only program that can be found: the real ghostex is out of reach.
 const bin = join(root, "bin");
 await mkdir(bin);
@@ -29,6 +32,8 @@ fs.appendFileSync(dir + "/calls", JSON.stringify(args) + "\\n");
 const world = JSON.parse(fs.readFileSync(dir + "/world.json", "utf8"));
 // Like the real one: with --json a refusal goes to stdout.
 const fail = (text) => { args.includes("--json") ? console.log(JSON.stringify({ error: text, ok: false }, null, 2)) : console.error(text); process.exit(1); };
+const NO_CALLER = "Cannot identify the caller. Run inside a Ghostex agent session with GHOSTEX_SESSION_TOKEN set (an inherited variable like ZMX_SESSION alone is not proof of that session).";
+const REFUSAL = ${JSON.stringify(REFUSAL)};
 const answer = (value) => console.log(JSON.stringify({ ok: true, ...value }));
 const value = (name) => args[args.indexOf(name) + 1];
 if (args[0].startsWith("ghostex://")) process.exit(0);
@@ -53,15 +58,25 @@ if (args[0] === "computers") {
 } else if (name === "agents types") {
   answer({ agents: (world.agents ?? ["codex", "claude"]).map((agentId) => ({ agentId, name: agentId })) });
 } else if (name === "agents create") {
-  if (world.mode === "refused") fail("That computer is in use. Nothing was started.");
+  // The task gets the sender's name, and the extension's server is not a session.
+  if (args.includes("--task") || args.includes("--body-file")) fail(NO_CALLER);
+  if (world.mode === "refused") fail(REFUSAL);
   const session = { projectId: value("--project-id"), sessionId: "Ghelper", title: value("--title"), agentId: args[2], activity: "working", lifecycleState: "running", lastActiveAt: "2026-01-10T12:00:01Z" };
   world.inventory[id].sessions.push(session);
   fs.writeFileSync(dir + "/world.json", JSON.stringify(world));
   const globalRef = [id, session.projectId, session.sessionId].join(":");
-  if (world.mode === "undelivered") fail("Created session " + globalRef + ", but task delivery failed or is uncertain: x. Inspect this session and its queue; do not create another session to retry.");
+  if (world.mode === "asleep") fail("Created session " + globalRef + ", but its agent did not start: x.");
   answer({ globalRef });
 } else if (name === "agents send") {
+  if (!args.includes("--as-user")) fail(NO_CALLER);
+  if (world.mode === "unsent") fail(NO_CALLER);
   if (world.mode === "uncertain") fail("Message delivery failed or is uncertain: x Inspect chat and queue before retrying.");
+  if (!args.includes("--main-coordinator")) {
+    const known = Object.entries(world.inventory).some(([id, { sessions }]) => sessions.some((row) => [id, row.projectId, row.sessionId].join(":") === args[3]));
+    if (!known) fail("No matching session found.");
+    answer({ status: "delivered", queuedReason: "starting", recipient: { globalRef: args[3] } });
+    process.exit(0);
+  }
   const session = world.inventory[id].sessions.find((row) => row.projectId === value("--project-id") && row.coordinatorRole === "coordinator");
   const globalRef = [id, session.projectId, session.sessionId].join(":");
   answer({ status: "pending", queuedReason: world.mode === "asks" ? "waitingForAnswer" : undefined, recipient: { globalRef }, mainCoordinator: { globalRef } });
@@ -204,9 +219,11 @@ test("репозитория там нет: проект создаёт отде
   await until(() => row("mr-3").badge === "запущено");
   const [create, ...more] = await calls("agents create");
   // Ghostex refuses to add a folder of another computer, so that is not even tried.
-  assert.deepEqual([more, await calls("coordinator"), await calls("agents send")], [[], [], []]);
+  assert.deepEqual([more, await calls("coordinator"), create.includes("--task")], [[], [], false]);
   assert.deepEqual([create[2], value(create, "--computer"), value(create, "--project-id"), value(create, "--title")], ["claude", "S0h", "P1", "Проект new"]);
-  const task = value(create, "--task");
+  const [send, ...others] = await calls("agents send");
+  assert.deepEqual([send.slice(0, 4), send.length, others], [["agents", "send", "--as-user", "S0h:P1:Ghelper"], 6, []]);
+  const task = send[4];
   assert.match(task, /git clone 'git@gitlab\.example:team\/new\.git' '\/home\/me\/work\/new'\. Если в ней что-то другое, ничего не меняй и спроси меня\.\n/);
   assert.match(task, /\nghostex coordinator create --path '\/home\/me\/work\/new' --title 'Координатор new' --goal '.*' --start --task 'MR: /);
   assert.match(task, new RegExp(`Не мержи, не аппрувь[^]*ghostex link add ${url("team/new", 3)} --session <сессия>`));
@@ -234,8 +251,8 @@ test("репозитория там нет: проект создаёт отде
   await app.refreshMachines();
   assert.match(row("mr-3").subtitle, /^new!3 · у координатора на build-01 · /);
   mock.tap("mr-3", "На build-01: ещё одна сессия, ребейз");
-  await until(async () => (await calls("agents send")).length === 1);
-  assert.equal(value((await calls("agents send"))[0], "--project-id"), "Pnew");
+  await until(async () => (await calls("agents send")).length === 2);
+  assert.equal(value((await calls("agents send"))[1], "--project-id"), "Pnew");
   await until(() => row("mr-3").badge === "запущено");
   await close();
 });
@@ -247,21 +264,44 @@ test("создать там проект не удалось: причина п�
     made.mock.tap("mr-3", REBASE);
     await made.until(() => made.row("mr-3-failed"));
     const failed = made.row("mr-3-failed");
-    const seen = [failed.title, failed.subtitle, failed.action?.extension.data, remote(made.row("mr-3")).length];
+    const seen = [failed.title, failed.subtitle, failed?.action?.extension?.data, remote(made.row("mr-3")).length];
     await made.close();
     return seen;
   };
   assert.deepEqual([
     await press({ mode: "refused" }),
-    await press({ mode: "undelivered" }),
+    await press({ mode: "asleep" }),
+    await press({ mode: "uncertain" }),
+    await press({ mode: "unsent" }),
     await press({ agents: [] }),
     await press({ projects: [], sessions: [] }),
   ], [
-    ["Сессия не создана", "Ghostex отказал: That computer is in use. Nothing was started.", undefined, 1],
+    ["Сессия не создана", `Ghostex отказал: ${REFUSAL}`.slice(0, 189) + "…", undefined, 1],
+    ["Сессия создана, но агент не запустился", "Закройте её и запустите ещё раз", "S0h:P1:Ghelper", 0],
     ["Сессия создана, но задача могла не дойти", "Откройте её чат и проверьте", "S0h:P1:Ghelper", 0],
+    ["Сессия создана, но задача не дошла", "Закройте её и запустите ещё раз. Ghostex отказал: Cannot identify the caller. Run inside a Ghostex agent session with GHOSTEX_SESSION_TOKEN set (an inherited variable like ZMX_SESSION alone…", "S0h:P1:Ghelper", 0],
     ["Сессия не создана", "На том компьютере не настроен ни один агент", undefined, 1],
     ["На build-01 нет открытых проектов", "Запускать не в чем: откройте там в Ghostex любой проект и повторите", undefined, 1],
   ]);
+});
+
+test("длинная причина видна целиком: абзацем над списком, строка над проектами ведёт к нему", async () => {
+  const { mock, app, block, row, until, clock, close } = await setup({ mode: "refused" });
+  assert.equal(block("you-why"), undefined);
+  mock.tap("mr-3", REBASE);
+  await until(() => row("mr-3-failed"));
+  const words = REFUSAL.replace("SOME_SETTING", "`SOME_SETTING`").replace("*that*", "`*that*`");
+  const ids = (surface) => mock[surface].at(-1).blocks.map(({ id }) => id);
+  for (const surface of ["panels", "sidePanels"]) {
+    const why = mock[surface].at(-1).blocks.find(({ id }) => id === "you-why");
+    assert.deepEqual([why.type, why.text], ["text", `**new!3: сессия не создана**\n\nGhostex отказал: ${words}`]);
+    assert.equal(ids(surface).indexOf("you-why") + 1, ids(surface).indexOf("you"));
+  }
+  for (const id of ["mr-3-failed", "top-mr-3-failed"]) assert.deepEqual(row(id).action, { openView: "ghostex-my-work" });
+  clock.now += 11 * MINUTE;
+  await app.publish();
+  assert.equal(block("you-why"), undefined);
+  await close();
 });
 
 test("сессия, создающая проект, запускается в ближайшем проекте вокруг папки, иначе в соседнем", () => {
@@ -323,7 +363,7 @@ test("запуск там не удался: причина под MR, повт�
     made.mock.tap("mr-2", REBASE);
     await made.until(() => made.row("mr-2-failed") || made.row("mr-2").badge === "запущено");
     const failed = made.row("mr-2-failed");
-    const seen = [failed?.title ?? made.row("mr-2").subtitle, failed?.subtitle, failed?.action?.extension.data, remote(made.row("mr-2")).length];
+    const seen = [failed?.title ?? made.row("mr-2").subtitle, failed?.subtitle, failed?.action?.extension?.data, remote(made.row("mr-2")).length];
     await made.close();
     return seen;
   };

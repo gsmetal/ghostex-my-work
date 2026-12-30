@@ -324,6 +324,8 @@ test("координатор не создан, создан без агента
     // It exists: one row among the questions above the projects opens it, and nothing offers to make another.
     assert.deepEqual(block(made, "waiting").items.at(-1), { id: "unstarted-Gboss2", icon: "alert-triangle", title: "Координатор app ждёт запуска", subtitle: `app!2 · ${reason}`, action: { focusSession: "Pnew:Gboss2" } });
     assert.equal(block(made, "waiting").title, "Ждут вашего ответа (2)");
+    const why = mode === "silent" ? "**app!2: координатор создан без задачи**\n\nGhostex не передал ему первое сообщение, напишите задачу сами" : undefined;
+    assert.equal(made.mock.panels.at(-1).blocks.find(({ id }) => id === "you-why")?.text, why);
     assert.deepEqual([made.row("mr-2-failed"), titles(made.row("mr-2")), made.row("s-Gboss2")], [undefined, ["Открыть в GitLab", "Открыть координатора"], undefined]);
     await made.until(async () => (await made.calls("notify")).length === 1);
     assert.equal(value((await made.calls("notify"))[0], "--title"), title);

@@ -76,15 +76,14 @@ function madeIn(error, computer) {
   const ref = /(?:Created|Started) (?:\w+ )?\S*?([\w-]+:[\w-]+), but/.exec(error.message)?.[1];
   return ref && computer ? `${computer}:${ref}` : ref;
 }
-const REASON_MAX = 160;
 function refusalOf(error) {
   if (error.code === "ENOENT") return "программа ghostex не найдена";
   const { message } = error;
   if (/No thread started: every/.test(message)) return "У всех аккаунтов агента исчерпан лимит";
   if (/can't use \/?\S+.* on another computer|Agents on another computer can't use/.test(message)) return "Ghostex не разрешает расширениям делать это на другом компьютере";
   if (/^Command failed/.test(message)) return "Ghostex отказал и не назвал причину";
-  // Its own words, in English, say more than a place to look for them.
-  return `Ghostex отказал: ${message.length > REASON_MAX ? `${message.slice(0, REASON_MAX - 1).trimEnd()}…` : message}`;
+  // Its own words, in English, say more than a place to look for them. The panel shows them in full.
+  return `Ghostex отказал: ${message}`;
 }
 
 /**
@@ -129,21 +128,33 @@ export async function sendToCoordinator({ computer, projectId, title, task }, ti
 
 /**
  * Starts an ordinary session in a project of another computer with its task, on Claude or, without it,
- * the first agent there. Resolves like `createCoordinator`.
+ * the first agent there. Resolves like `createCoordinator`. The task goes separately: `agents create
+ * --task` signs it with the calling session, and this server is none.
  */
 export async function startSession({ computer, projectId, title, task }, timeout = 120_000) {
+  let created;
   try {
     const { agents = [] } = await cli(["agents", "types", "--computer", computer]);
     const agent = agents.find(({ agentId }) => agentId === "claude") ?? agents[0];
     if (!agent) throw Object.assign(failure("Сессия не создана", "На том компьютере не настроен ни один агент"), { final: true });
-    const { globalRef, session } = await cli(["agents", "create", agent.agentId, "--computer", computer, "--project-id", projectId, "--title", title, "--task", task], timeout);
-    return { session: globalRef ?? session.globalRef ?? refOf(session, computer), problem: null };
+    const { globalRef, session } = await cli(["agents", "create", agent.agentId, "--computer", computer, "--project-id", projectId, "--title", title], timeout);
+    created = globalRef ?? session.globalRef ?? refOf(session, computer);
   } catch (error) {
     if (error.final) throw error;
     const session = madeIn(error, computer);
-    if (session) return { session, problem: Object.assign(failure("Сессия создана, но задача могла не дойти", "Откройте её чат и проверьте"), { cause: error }) };
+    if (session) return { session, problem: Object.assign(failure("Сессия создана, но агент не запустился", "Закройте её и запустите ещё раз"), { cause: error }) };
     const reason = error.timedOut ? "Ghostex не ответил за две минуты. Сначала проверьте, не появилась ли там сессия" : refusalOf(error);
     throw Object.assign(failure("Сессия не создана", reason), { cause: error, unsure: error.timedOut });
+  }
+  try {
+    // The user's own message, like in `sendToCoordinator`. Ghostex types it once the agent is up.
+    await cli(["agents", "send", "--as-user", created, task], timeout);
+    return { session: created, problem: null };
+  } catch (error) {
+    const problem = error.timedOut || /uncertain/.test(error.message)
+      ? failure("Сессия создана, но задача могла не дойти", "Откройте её чат и проверьте")
+      : failure("Сессия создана, но задача не дошла", `Закройте её и запустите ещё раз. ${refusalOf(error)}`);
+    return { session: created, problem: Object.assign(problem, { cause: error }) };
   }
 }
 
