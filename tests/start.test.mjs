@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { createApp } from "../src/app.mjs";
 import { createCheckouts } from "../src/checkouts.mjs";
-import { createCoordinator, createGhostex, startThread } from "../src/ghostex.mjs";
+import { createCoordinator, createGhostex, startSession, startThread } from "../src/ghostex.mjs";
 import { createHanded } from "../src/handed.mjs";
 import { createHidden } from "../src/hidden.mjs";
 import { SESSIONS, startMock } from "./mock-ghostex.mjs";
@@ -48,6 +48,21 @@ const commands = {
     if (mode === "asleep") fail("Started thread S0n:Pdemo:Gnew, but its agent did not start: x. Check ghostex coordinator status; do not start another.");
     if (mode === "undelivered") fail("Created thread S0n:Pdemo:Gnew, but its brief could not be delivered, also after one retry: x");
     answer({ status: mode === "slow" ? "pending" : "started", thread }, 100);
+  },
+  "settings get": () => (mode === "nodefault" ? fail("x") : answer({ key: args[2], current: mode === "codex" ? "codex" : "" })),
+  "agents types": () => answer({ agents: ["antigravity", "claude", "codex"].map((agentId) => ({ agentId, name: agentId })) }),
+  "agents create": () => {
+    if (args.includes("--task")) fail("Cannot identify the caller.");
+    if (mode === "hangs") return setTimeout(() => {}, 60_000);
+    if (mode === "refused") fail("No project has this id.");
+    if (mode === "asleep") fail("Created session S0n:Pdemo:Gnew, but its agent did not start: x.");
+    answer({ status: "created", globalRef: thread.globalRef, session: thread }, 100);
+  },
+  "agents send": () => {
+    if (!args.includes("--as-user")) fail("Cannot identify the caller.");
+    if (mode === "unsent") fail("The agent is not ready.");
+    if (mode === "uncertain") fail("Message delivery failed or is uncertain: x Inspect chat and queue before retrying.");
+    answer({ status: "delivered" }, 100);
   },
   "link add": () => (mode === "unlinked" ? fail("x") : answer({})),
   "notify --title": () => (mode === "mute" ? fail("x") : answer({})),
@@ -137,14 +152,14 @@ const mr = (id, repo = "team/app") => ({
   user_notes_count: 0, detailed_merge_status: "need_rebase", updated_at: "2026-01-10T08:00:00Z",
 });
 
-/** The app with one review and two own MRs of a repository, without a project or (`project`) with one that has a coordinator. */
-async function setup(folder, { mode = "", own = [mr(2), mr(3)], checkouts = local, dir, project = false, granted } = {}) {
+/** The app with one review and two own MRs of a repository, without a project or (`project`) with one that has a `coordinator`. */
+async function setup(folder, { mode = "", own = [mr(2), mr(3)], checkouts = local, dir, project = false, coordinator = true, granted } = {}) {
   dir ??= await mkdtemp(join(root, "app-"));
   Object.assign(process.env, { FAKE_DIR: dir, FAKE_MODE: mode });
   await appendFile(join(dir, "calls"), "");
   const calls = async (name = "") => (await readFile(join(dir, "calls"), "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((args) => args.join(" ").startsWith(name));
   const clock = { now: Date.parse("2026-01-10T12:00:00Z") };
-  const mock = await startMock({ preferences: { checkoutFolders: folder }, granted, ...(project && { projects: [{ projectId: "Pdemo", title: "app", path: join(folder, "app") }] }) });
+  const mock = await startMock({ preferences: { checkoutFolders: folder }, granted, ...(!coordinator && { sessions: SESSIONS.filter(({ role }) => role !== "coordinator") }), ...(project && { projects: [{ projectId: "Pdemo", title: "app", path: join(folder, "app") }] }) });
   const ghostex = createGhostex({ url: mock.url, token: "mock-token" });
   const made = async (name) => (await calls(name)).length > 0 && mode !== "refused";
   // What the test changes later: the links of sessions, the own MRs, and what the new sessions do.
@@ -152,6 +167,7 @@ async function setup(folder, { mode = "", own = [mr(2), mr(3)], checkouts = loca
   const created = async () => [
     ...(await made("coordinator create") ? [{ ...SESSIONS[2], session: "Pnew:Gboss2", projectId: "Pnew", sessionId: "Gboss2", title: "Координатор app", ...world.now }] : []),
     ...(await made("coordinator start-thread") ? [{ ...SESSIONS[1], session: "Pdemo:Gnew", sessionId: "Gnew", title: "Ребейз MR app!2", ...world.now }] : []),
+    ...(await made("agents create") ? [{ ...SESSIONS[1], role: "session", coordinator: null, session: "Pdemo:Gnew", sessionId: "Gnew", title: "Ребейз MR app!2", ...world.now }] : []),
   ];
   const logged = [];
   const app = createApp({
@@ -193,6 +209,8 @@ const titles = (item) => item.menu.map(({ title }) => title).filter((title) => !
 
 const REBASE = "Создать проект и сделать ребейз";
 const THREAD = "Запустить у координатора: ребейз";
+const CHAT = "Сделать ребейз";
+const DRAFT = "Новый чат с черновиком: ребейз (не с телефона)";
 const COORDINATOR = "Поручить координатору: ребейз";
 const value = (args, name) => args[args.indexOf(name) + 1];
 const block = ({ mock }, id) => mock.panels.at(-1).blocks.find((item) => item.id === id);
@@ -406,6 +424,71 @@ test("у проекта есть координатор: щелчок запус
   await close();
 });
 
+test("у проекта нет координатора: щелчок создаёт чат, сам отправляет ему задачу и связывает его с MR", async () => {
+  const folder = await folderWith({ app: "git@gitlab.example:team/app.git" });
+  const { mock, calls, row, until, later, logged, close } = await setup(folder, { project: true, coordinator: false });
+  // Nothing of this start is left to the app that was tapped: the phone opens a chat without its draft.
+  assert.deepEqual([titles(row("mr-1")), titles(row("top-mr-2"))], [["Запустить ревью", "Новый чат с черновиком: ревью (не с телефона)"], [CHAT, DRAFT]]);
+  assert.deepEqual(row("top-mr-2").menu[0].action, { extension: "start-chat" });
+  mock.tap("top-mr-2", CHAT);
+  mock.tap("mr-2", CHAT, "sidePanel");
+  await until(() => row("mr-2").badge === "запускаю");
+  assert.deepEqual([row("mr-2").subtitle, titles(row("mr-2")), titles(row("mr-3"))], ["app!2 · запускаю сессию · Мой MR · 4 ч", [], [CHAT, DRAFT]]);
+  await until(() => row("top-mr-2").badge === "запущено");
+  assert.deepEqual([row("top-mr-2").subtitle, row("top-mr-2").action], ["app!2 · сессия запущена · Мой MR · 4 ч", { focusSession: "Pdemo:Gnew" }]);
+  assert.deepEqual(await calls("agents create"), [["agents", "create", "claude", "--project-id", "Pdemo", "--title", "Ребейз MR app!2", "--json"]]);
+  const [send, ...more] = await calls("agents send");
+  assert.deepEqual([send.slice(0, 4), more], [["agents", "send", "--as-user", "S0n:Pdemo:Gnew"], []]);
+  assert.match(send[4], new RegExp(`^MR: ${url("team/app", 2)}\nЭто мой MR, состояние: ребейз\\..*Не мержи, не аппрувь`));
+  assert.deepEqual(await calls("link add"), [["link", "add", url("team/app", 2), "--session", "Pdemo:Gnew", "--json"]]);
+  await until(async () => (await calls("notify")).length === 1);
+  assert.deepEqual((await calls("notify"))[0].slice(1, 7), ["--title", "Сессия запущена", "--body", "app!2: ребейз", "--session-id", "Pdemo:Gnew"]);
+  assert.deepEqual(logged, ["Запуск в новом чате: mr-2: начато", "Запуск в новом чате: mr-2: щелчок пропущен, уже выполняется", "Запуск в новом чате: mr-2: сессия запущена, сессия Pdemo:Gnew"]);
+  await later(4 * MINUTE);
+  assert.deepEqual([row("mr-2").badge, row("mr-2").action], ["ребейз", { focusSession: "Pdemo:Gnew" }]);
+  await close();
+});
+
+test("чат не создан или остался без задачи: причина стоит под MR, второй такой же не предлагается", async () => {
+  const folder = await folderWith({ app: "git@gitlab.example:team/app.git" });
+  const press = async (mode) => {
+    const made = await setup(folder, { project: true, coordinator: false, mode });
+    made.mock.tap("mr-2", CHAT);
+    await made.until(() => made.row("mr-2-failed"));
+    const failed = made.row("mr-2-failed");
+    assert.equal(made.row("top-mr-2-failed")?.title, failed.title);
+    if (failed.action?.focusSession) await made.until(async () => (await made.calls("notify")).length === 1);
+    const seen = [failed.title, failed.subtitle, failed.action?.focusSession, titles(made.row("mr-2")).includes(CHAT), (await made.calls("agents create")).length];
+    if (mode === "unlinked") {
+      await made.later(11 * MINUTE);
+      assert.match(made.row("mr-2").subtitle, /^app!2 · сессия без связи с MR · /);
+      assert.deepEqual(titles(made.row("mr-2")), ["Отдельный чат: сделать ребейз", DRAFT, "Открыть сессию"]);
+    }
+    await made.close();
+    return seen;
+  };
+  const results = [];
+  for (const mode of ["refused", "asleep", "unsent", "uncertain", "unlinked"]) results.push(await press(mode));
+  assert.deepEqual(results, [
+    ["Сессия не создана", "Ghostex отказал: No project has this id.", undefined, true, 1],
+    ["Сессия создана, но агент не запустился", "Закройте её и запустите ещё раз", "Pdemo:Gnew", false, 1],
+    ["Сессия создана, но задача не дошла", "Закройте её и запустите ещё раз. Ghostex отказал: The agent is not ready.", "Pdemo:Gnew", false, 1],
+    ["Сессия создана, но задача могла не дойти", "Откройте её чат и проверьте", "Pdemo:Gnew", false, 1],
+    ["Сессия запущена, но не связана с MR", "Откройте её чат, панель не увидит её у этого MR", "Pdemo:Gnew", false, 1],
+  ]);
+});
+
+test("новый чат берёт агента по умолчанию из настроек Ghostex, без него Claude", async () => {
+  const agents = [];
+  for (const mode of ["codex", "", "nodefault"]) {
+    Object.assign(process.env, { FAKE_DIR: await mkdtemp(join(root, "app-")), FAKE_MODE: mode });
+    assert.deepEqual(await startSession({ projectId: "Pdemo", title: "т", task: "з" }), { session: "Pdemo:Gnew", problem: null });
+    const calls = (await readFile(join(process.env.FAKE_DIR, "calls"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    agents.push(calls.find(([, verb]) => verb === "create")[2]);
+  }
+  assert.deepEqual(agents, ["codex", "claude", "claude"]);
+});
+
 test("агент ещё загружается: это успех, вторую сессию панель не предлагает", async () => {
   const folder = await folderWith({ app: "git@gitlab.example:team/app.git" });
   const { world, mock, calls, row, until, logged, close } = await setup(folder, { project: true, mode: "slow" });
@@ -482,7 +565,7 @@ test("без разрешения cli работа идёт через messageCo
   }
   const { calls, row, mock, close } = await setup(folder, { project: true, granted: ["projects.read", "sessions.read", "agents.start", "exec", "network"] });
   assert.deepEqual(mock.refused, []);
-  assert.deepEqual([titles(row("mr-2")), row("mr-2").menu[0].action.newAgent.project], [["Сделать ребейз"], "Pdemo"]);
+  assert.deepEqual([titles(row("mr-2")), row("mr-2").menu[0].action.newAgent.project], [[DRAFT], "Pdemo"]);
   assert.deepEqual(await calls(), []);
   await close();
 });

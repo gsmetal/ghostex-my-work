@@ -126,35 +126,43 @@ export async function sendToCoordinator({ computer, projectId, title, task }, ti
   }
 }
 
+/** The agent that new chats start with here by the user's settings; null when none is picked there. */
+const defaultAgent = () => cli(["settings", "get", "defaultAgentId"]).then(({ current }) => current || null, () => null);
+
 /**
- * Starts an ordinary session in a project of another computer with its task, on Claude or, without it,
- * the first agent there. Resolves like `createCoordinator`. The task goes separately: `agents create
- * --task` signs it with the calling session, and this server is none.
+ * Starts an ordinary session in a project with its task, on another computer when `computer` is its id.
+ * The agent is the user's default one, known only for this computer, else Claude, else the first there.
+ * Resolves like `createCoordinator`. The task goes separately: `agents create --task` signs it with the
+ * calling session, and this server is none.
  */
 export async function startSession({ computer, projectId, title, task }, timeout = 120_000) {
+  const on = computer ? ["--computer", computer] : [];
   let created;
+  // The API of this computer names its sessions without the computer.
+  let ref;
   try {
-    const { agents = [] } = await cli(["agents", "types", "--computer", computer]);
-    const agent = agents.find(({ agentId }) => agentId === "claude") ?? agents[0];
-    if (!agent) throw Object.assign(failure("Сессия не создана", "На том компьютере не настроен ни один агент"), { final: true });
-    const { globalRef, session } = await cli(["agents", "create", agent.agentId, "--computer", computer, "--project-id", projectId, "--title", title], timeout);
+    const [{ agents = [] }, preferred] = await Promise.all([cli(["agents", "types", ...on]), computer ? null : defaultAgent()]);
+    const agent = [preferred, "claude"].map((id) => agents.find(({ agentId }) => agentId === id)).find(Boolean) ?? agents[0];
+    if (!agent) throw Object.assign(failure("Сессия не создана", `На ${computer ? "том" : "этом"} компьютере не настроен ни один агент`), { final: true });
+    const { globalRef, session } = await cli(["agents", "create", agent.agentId, ...on, "--project-id", projectId, "--title", title], timeout);
     created = globalRef ?? session.globalRef ?? refOf(session, computer);
+    ref = computer ? created : refOf(session);
   } catch (error) {
     if (error.final) throw error;
     const session = madeIn(error, computer);
     if (session) return { session, problem: Object.assign(failure("Сессия создана, но агент не запустился", "Закройте её и запустите ещё раз"), { cause: error }) };
-    const reason = error.timedOut ? "Ghostex не ответил за две минуты. Сначала проверьте, не появилась ли там сессия" : refusalOf(error);
+    const reason = error.timedOut ? "Ghostex не ответил за две минуты. Сначала проверьте, не появилась ли сессия" : refusalOf(error);
     throw Object.assign(failure("Сессия не создана", reason), { cause: error, unsure: error.timedOut });
   }
   try {
     // The user's own message, like in `sendToCoordinator`. Ghostex types it once the agent is up.
     await cli(["agents", "send", "--as-user", created, task], timeout);
-    return { session: created, problem: null };
+    return { session: ref, problem: null };
   } catch (error) {
     const problem = error.timedOut || /uncertain/.test(error.message)
       ? failure("Сессия создана, но задача могла не дойти", "Откройте её чат и проверьте")
       : failure("Сессия создана, но задача не дошла", `Закройте её и запустите ещё раз. ${refusalOf(error)}`);
-    return { session: created, problem: Object.assign(problem, { cause: error }) };
+    return { session: ref, problem: Object.assign(problem, { cause: error }) };
   }
 }
 

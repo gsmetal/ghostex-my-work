@@ -288,9 +288,29 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     const { mr } = item;
     const coordinator = await mainCoordinator(projectFor(mr.url, state.repos ?? []));
     if (!coordinator) throw failure("У проекта больше нет координатора", "Обновите панель, тогда в меню будет новый чат");
-    const { name, text, work } = offerOf(item);
+    const { text, work } = offerOf(item);
     const task = `MR: ${mr.url}\nЭту работу запустил пользователь щелчком в расширении «Моя работа», координатор о ней заранее не знал: начни отчёт с этого. Дальше слова пользователя.\n${text}`;
-    const { session, pending, problem } = await startThread({ coordinator, title: `${name[0].toUpperCase()}${name.slice(1)} MR ${refOf(mr)}`, work, task });
+    const { session, pending, problem } = await startThread({ coordinator, title: sessionTitle(item), work, task });
+    return linkStarted(mr, { session, problem, done: pending ? "сессия создана, агент ещё загружается" : "сессия запущена" });
+  }
+
+  /**
+   * Starts a chat of its own in the project and sends it the task. Not the `newAgent` action with a draft:
+   * the phone app creates the session and leaves the draft on the server, so the chat opens empty.
+   */
+  async function startChat(item) {
+    const { mr } = item;
+    const { session, problem } = await startSession({ projectId: projectFor(mr.url, state.repos ?? []), title: sessionTitle(item), task: `MR: ${mr.url}\n${offerOf(item).text}` });
+    return linkStarted(mr, { session, problem, done: "сессия запущена" });
+  }
+
+  const sessionTitle = (item) => {
+    const { name } = offerOf(item);
+    return `${name[0].toUpperCase()}${name.slice(1)} MR ${refOf(item.mr)}`;
+  };
+
+  /** Links a session that was just started here to its MR, so the row and the menu know it at once. */
+  async function linkStarted(mr, { session, problem, done }) {
     const unlinked = await linkSession(mr.url, session).then(() => null, (cause) => Object.assign(failure("Сессия запущена, но не связана с MR", "Откройте её чат, панель не увидит её у этого MR"), { cause }));
     // Without the link only this mark keeps the menu from offering the same start as if nothing ran.
     if (unlinked || !state.links) handed.add(mr.url, session);
@@ -298,7 +318,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     for (let i = 0; i < 2 && !state.sessions.data?.some((row) => row.session === session); i++) await refreshSessions();
     if (!unlinked && state.links) state.links = new Map([...state.links, [session, [mr.url]]]);
     changed.add(session);
-    return { session, problem: problem ?? unlinked, done: pending ? "сессия создана, агент ещё загружается" : "сессия запущена" };
+    return { session, problem: problem ?? unlinked, done };
   }
 
   const placeOn = (item, machine) => placeFor(item.mr.url, machine, preferences.remoteFolder);
@@ -367,6 +387,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
   const STARTS = {
     "start-project": { kind: "project", label: "Создание проекта", job: createProject },
     "start-thread": { kind: "thread", label: "Запуск у координатора", job: startByCoordinator },
+    "start-chat": { kind: "chat", label: "Запуск в новом чате", job: startChat },
     "start-remote": { kind: "remote", label: "Запуск на другом компьютере", job: startOnMachine },
   };
 
@@ -385,6 +406,7 @@ export function createApp({ ghostex, makeGitlab, github, log, readLinks, readRep
     }
     const project = projectFor(url, state.repos ?? []);
     if (kind === "thread") return hasCoordinator(project, state) ? null : "у проекта нет координатора";
+    if (kind === "chat") return project ? null : "проекта этого репозитория больше нет";
     if (isStarting(url, state.starts)) return "проект этого репозитория уже создаётся";
     if (handed.entries.has(normalizeUrl(url))) return "задача уже у координатора";
     return project ? "проект уже есть" : null;

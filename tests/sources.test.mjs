@@ -108,23 +108,30 @@ test("панель собирается из всех источников и п
   await mock.close();
 });
 
+const DRAFT = "Новый чат с черновиком: ревью (не с телефона)";
+
 test("MR без сессии предлагает начать её в своём проекте, без проекта создать его", async () => {
   const gitlab = fakeGitlab({ reviews: [mr(1)], own: [mr(2, { web_url: "https://gitlab.example/team/lost/-/merge_requests/2", references: { full: "team/lost!2" }, updated_at: "2026-01-10T07:00:00Z" })] });
   const { app, mock, block } = await setup({ gitlab, origins: { demo: "git@gitlab.example:team/app.git" }, mock: alone });
   await app.refreshAll();
   const you = block("you");
   assert.deepEqual(you.items.map(({ id }) => id), ["mr-1", "mr-2"]);
-  const [start] = you.items[0].menu;
-  assert.deepEqual(you.items.map(({ menu }) => menu.map(({ title }) => title)), [["Запустить ревью", ...HIDE], ["Создать проект и продолжить", ...HIDE]]);
-  assert.equal(start.action.newAgent.project, "Pdemo");
-  assert.equal(start.action.newAgent.agent, undefined);
-  assert.equal(start.action.newAgent.draft.split("\n")[0], `Сначала выполни: ghostex link add ${mr(1).web_url}`);
+  const [start, draft] = you.items[0].menu;
+  assert.deepEqual(you.items.map(({ menu }) => menu.map(({ title }) => title)), [["Запустить ревью", DRAFT, ...HIDE], ["Создать проект и продолжить", ...HIDE]]);
+  assert.deepEqual(start.action, { extension: "start-chat" });
+  assert.equal(draft.action.newAgent.project, "Pdemo");
+  assert.equal(draft.action.newAgent.agent, undefined);
+  assert.equal(draft.action.newAgent.draft.split("\n")[0], `Сначала выполни: ghostex link add ${mr(1).web_url}`);
   assert.deepEqual(you.items[1].menu[0].action, { extension: "start-project" });
   assert.deepEqual(rowsOf(you, "mr-1")[0].action, { openUrl: mr(1).web_url });
   assert.deepEqual(you.items.map(({ icon, badge }) => [icon, badge]), [["icons/review-blue.svg", "новое"], ["icons/own-green.svg", "к мержу"]]);
   assert.equal(you.items[1].subtitle, "lost!2 · Мой MR · 5 ч · сессии нет");
   assert.ok(you.items.every(({ subtitle }) => subtitle.includes(" · сессии нет")));
   assert.equal(block("actions").title, "Правая кнопка на MR: запуск сессии, скрыть");
+  // With another computer in the settings each of them says where it starts.
+  app.state.defaultMachine = "build-01";
+  await app.publish();
+  assert.deepEqual(block("you").items[0].menu.slice(0, 2).map(({ title }) => title), ["На этом компьютере: запустить ревью", "На этом компьютере: новый чат с черновиком, ревью (не с телефона)"]);
   // The panel only describes the action: the extension itself starts nothing.
   assert.ok(mock.requests.every((route) => /^(GET|PUT) \/api\/ext\/v1\/|^POST \/api\/listExtensions$/.test(route)));
   await mock.close();
@@ -418,7 +425,7 @@ test("списки длиннее страницы читаются целико
   await mock.close();
 });
 
-test("в меню сначала не помещается скрытие, потом запуск у давних MR, и панель об этом говорит", async () => {
+test("в меню сначала не помещается черновик, потом скрытие, потом запуск у давних MR, и панель об этом говорит", async () => {
   const show = async (count) => {
     const old = Array.from({ length: count }, (_, i) => mr(i + 10, { updated_at: "2025-01-10T08:00:00Z" }));
     const { app, mock, block } = await setup({ gitlab: fakeGitlab({ reviews: [mr(1), ...old] }), origins: { demo: "git@gitlab.example:team/app.git" }, mock: alone });
@@ -429,10 +436,12 @@ test("в меню сначала не помещается скрытие, по�
     const menu = (id) => (block(id).items.at(-1).menu ?? []).map(({ title }) => title);
     return [menu("you"), menu("old"), block("lost")?.text];
   };
-  const all = ["Запустить ревью", ...HIDE];
+  const all = ["Запустить ревью", DRAFT, ...HIDE];
   assert.deepEqual(await show(30), [all, all, undefined]);
-  assert.deepEqual(await show(64), [all, ["Запустить ревью"], "Не поместилось в меню: скрытие (Давно без движения)."]);
-  assert.deepEqual(await show(120), [all, HIDE, "Не поместилось в меню: запуск сессии (Давно без движения)."]);
+  // The long draft goes first: the short item beside it starts the same.
+  assert.deepEqual(await show(64), [all, ["Запустить ревью", ...HIDE], "Не поместилось в меню: новый чат с черновиком (Давно без движения)."]);
+  assert.deepEqual(await show(120), [["Запустить ревью", ...HIDE], ["Запустить ревью"], "Не поместилось в меню: новый чат с черновиком (Давно без движения, Ваш ход); скрытие (Давно без движения)."]);
+  assert.deepEqual(await show(160), [["Запустить ревью", ...HIDE], [], "Не поместилось в меню: новый чат с черновиком (Ваш ход); запуск сессии (Давно без движения); скрытие (Давно без движения)."]);
 });
 
 test("без разрешений панель работает в урезанном виде и называет их", async () => {
@@ -758,7 +767,7 @@ test("messageCoordinator: без cli работает через sessions.open (
   await second.app.refreshAll();
   assert.deepEqual(second.mock.refused, []);
   const fallback = second.block("you").items.find(({ id }) => id === "mr-1");
-  assert.equal(fallback.menu[0].title, "Запустить ревью");
+  assert.equal(fallback.menu[0].title, DRAFT);
   assert.equal(fallback.menu[0].action.newAgent.project, "Pdemo");
   await second.mock.close();
 

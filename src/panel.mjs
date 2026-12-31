@@ -145,8 +145,8 @@ const MAX_SESSIONS = 6;
 const ROW_STATUSES = new Set(["asks", "working", "finished"]);
 // The sessions in a menu: Ghostex takes 12 items, and an MR with sessions needs three for the page and hiding.
 const MENU_SESSIONS = 9;
-// Ghostex takes 12 items in a menu, and the others need up to five.
-const MAX_MACHINES = 7;
+// Ghostex takes 12 items in a menu, and the others need up to six.
+const MAX_MACHINES = 6;
 // How long the panel shows what came of a start: a failure also goes with the next attempt.
 const FAILED_MS = 10 * 60_000;
 const DONE_MS = 3 * 60_000;
@@ -155,6 +155,7 @@ const BOOT_MS = 90_000;
 const RUNNING = {
   project: { badge: "создаю проект", text: "создаю проект и координатора" },
   thread: { badge: "запускаю", text: "запускаю сессию у координатора" },
+  chat: { badge: "запускаю", text: "запускаю сессию" },
 };
 const runningOf = ({ running, machine, creates, clones }, state) =>
   running === "remote" ? { badge: "отправляю", text: `${clones ? "запускаю создание проекта" : creates ? "создаю координатора" : "отправляю задачу координатору"} ${onMachine(machine, state)}` } : RUNNING[running];
@@ -164,10 +165,14 @@ const kindOf = ({ kind, mr }) => (kind === "review" ? "Ревью" : mr.github ?
 /** The coordinator session that got the task of this MR, while it has no session of its own. */
 const handedTo = (item, state) => (item.sessions.length === 0 ? state.handed?.get(normalizeUrl(item.mr.url))?.session : undefined);
 const sessionOf = (ref, state) => allSessions(state).find(({ session }) => session === ref);
-const isThread = (ref, state) => sessionOf(ref, state)?.role === "thread";
+/** A session that does the work itself, a thread or a chat of its own: marked only while it has no link to the MR. */
+const isWorker = (ref, state) => {
+  const session = sessionOf(ref, state);
+  return session?.role === "thread" || (session?.role === "session" && !isHelper(session));
+};
 /** Where the task of an MR without a session of its own is. */
 function handedText(ref, state) {
-  if (isThread(ref, state)) return "сессия без связи с MR";
+  if (isWorker(ref, state)) return "сессия без связи с MR";
   const session = sessionOf(ref, state);
   if (!isHelper(session)) return `у координатора${placeOf(ref, state)}`;
   return session.activity === "working" ? `создаётся проект${placeOf(ref, state)}` : `проект${placeOf(ref, state)} ещё не создан`;
@@ -226,34 +231,44 @@ const lowerFirst = (text) => `${text[0].toLowerCase()}${text.slice(1)}`;
 export const coordinatorDraft = (url, offer) =>
   `MR: ${url}\n${offer.text}\nРабочую сессию свяжи с этим MR (ghostex link add), себя не связывай.`;
 
-/** The menu item that starts work on this MR on this computer, `here` is its name next to the other computers: by the coordinator of its project, a draft to it, a new chat there, or a new project. */
-function startOf(item, state) {
-  if (!state.repos || item.sessions.length > 0 || isStarted(startStatus(item, state))) return undefined;
+/**
+ * The menu items that start work on this MR on this computer, `here` is the name next to the other computers:
+ * by the coordinator of its project, a draft to it, a new chat there, or a new project.
+ */
+function localStartsOf(item, state) {
+  if (!state.repos || item.sessions.length > 0 || isStarted(startStatus(item, state))) return [];
   const offer = offerOf(item);
-  if (!offer) return undefined;
+  if (!offer) return [];
   const { url } = item.mr;
   const project = projectFor(url, state.repos);
   // Not the plain names for a handed MR: its task is already with the coordinator, this is one more session.
   const again = handedTo(item, state);
   if (project && hasCoordinator(project, state)) {
     if (state.canStart && state.canCreate) {
-      return { title: `${again ? "Запустить ещё одну сессию" : "Запустить у координатора"}: ${offer.name}`, here: `${again ? "ещё одна сессия" : offer.name} у координатора${again ? `, ${offer.name}` : ""}`, icon: "player-play", action: { extension: "start-thread" } };
+      return [{ title: `${again ? "Запустить ещё одну сессию" : "Запустить у координатора"}: ${offer.name}`, here: `${again ? "ещё одна сессия" : offer.name} у координатора${again ? `, ${offer.name}` : ""}`, icon: "player-play", action: { extension: "start-thread" } }];
     }
     if (state.canOpen) {
-      return {
+      return [{
         title: `${again ? "Написать координатору" : "Поручить координатору"}: ${offer.name}`,
         here: again ? `написать координатору про ${offer.name}` : `поручить координатору ${offer.name}`,
         icon: "message-plus",
         action: { messageCoordinator: { project, draft: coordinatorDraft(url, offer) } },
-      };
+      }];
     }
   }
-  if (!state.canStart) return undefined;
-  const title = again ? `Отдельный чат: ${lowerFirst(offer.title)}` : offer.title;
-  if (project) return { title, here: `${lowerFirst(offer.title)}${again ? " в отдельном чате" : ""}`, icon: "player-play", action: { newAgent: { project, draft: `Сначала выполни: ghostex link add ${url}\n${offer.text}` } } };
-  if (!state.canCreate || again || isStarting(url, state.starts)) return undefined;
-  return { title: `Создать проект и ${lowerFirst(offer.title)}`, here: `создать проект и ${lowerFirst(offer.title)}`, icon: "folder-plus", action: { extension: "start-project" } };
+  if (!state.canStart) return [];
+  if (project) {
+    // The phone app loses this draft and opens an empty chat (seen in 15.1.0), so the item says where it works.
+    const draft = { title: `Новый чат с черновиком: ${offer.name} (не с телефона)`, here: `новый чат с черновиком, ${offer.name} (не с телефона)`, icon: "message-plus", action: { newAgent: { project, draft: `Сначала выполни: ghostex link add ${url}\n${offer.text}` } } };
+    if (!state.canCreate) return [draft];
+    return [{ title: again ? `Отдельный чат: ${lowerFirst(offer.title)}` : offer.title, here: `${lowerFirst(offer.title)}${again ? " в отдельном чате" : ""}`, icon: "player-play", action: { extension: "start-chat" } }, draft];
+  }
+  if (!state.canCreate || again || isStarting(url, state.starts)) return [];
+  return [{ title: `Создать проект и ${lowerFirst(offer.title)}`, here: `создать проект и ${lowerFirst(offer.title)}`, icon: "folder-plus", action: { extension: "start-project" } }];
 }
+
+/** The long draft next to a start that sends the same task itself. Without the permissions for that start the draft is the only one. */
+const isSpareDraft = ({ action }, i) => i > 0 && Boolean(action.newAgent);
 
 /** One item for each other computer that can be reached now, the chosen one first; its coordinator does the rest. */
 function remoteStartsOf(item, state, chosen) {
@@ -272,13 +287,13 @@ function remoteStartsOf(item, state, chosen) {
  * The starts of an MR. With another computer in the settings that one goes first and the start here says
  * where it is; one that can't be used says so in its place, so nothing starts here by mistake.
  */
-function startsOf(item, state) {
+function startsOf(item, state, withDraft = true) {
   const target = targetOf(state);
-  const { here, ...local } = startOf(item, state) ?? {};
+  const local = localStartsOf(item, state).filter((start, i) => withDraft || !isSpareDraft(start, i));
   const starts = remoteStartsOf(item, state, target?.machine?.id);
-  if (!target) return [...(here ? [local] : []), ...starts];
+  if (!target) return [...local.map(({ here, ...start }) => start), ...starts];
   const first = !target.problem && starts[0]?.action.extension.data === target.machine?.id ? starts.splice(0, 1) : [];
-  if (here) first.push({ ...local, title: `На этом компьютере: ${here}` });
+  first.push(...local.map(({ here, ...start }) => ({ ...start, title: `На этом компьютере: ${here}` })));
   const all = [...first, ...starts];
   if (!target.problem || all.length === 0) return all;
   return [{ title: `${clip(target.problem, 80)}: проверить ещё раз`, icon: "alert-triangle", action: { extension: "check-machine" } }, ...all];
@@ -305,7 +320,7 @@ function mrMenu(item, state, { starts, hide }) {
     ...item.sessions.slice(0, MENU_SESSIONS).map((session) => ({ title: `Открыть сессию: ${clip(session.title, 50)} (${isLost(session, state) ? "нет связи" : sessionStateText(session)})`, icon: "message", action: focus(session.session) })),
   ];
   const handed = state.canOpen && handedTo(item, state);
-  if (handed) open.push({ title: isThread(handed, state) || isHelper(sessionOf(handed, state)) ? "Открыть сессию" : "Открыть координатора", icon: "message", action: focus(handed) });
+  if (handed) open.push({ title: isWorker(handed, state) || isHelper(sessionOf(handed, state)) ? "Открыть сессию" : "Открыть координатора", icon: "message", action: focus(handed) });
   const menu = [...starts, ...open, ...(item.hidden ? [UNHIDE_ITEM] : hide ? HIDE_ITEMS : [])];
   return menu.length > 0 ? menu : undefined;
 }
@@ -328,7 +343,7 @@ function whyBlock(id, items, state) {
 }
 
 /** An MR in two lines and, under it, why its start failed; `session` is what the two lists say differently. */
-function mrRow(item, state, { id = item.id, session = noSession(item, state), withStart = true, withHide = true } = {}) {
+function mrRow(item, state, { id = item.id, session = noSession(item, state), withStart = true, withDraft = true, withHide = true } = {}) {
   const { mr } = item;
   const start = startStatus(item, state);
   const running = start.running && runningOf(start, state);
@@ -355,7 +370,7 @@ function mrRow(item, state, { id = item.id, session = noSession(item, state), wi
     subtitle: clip(about.filter(Boolean).join(" · "), 190),
     badge: running?.badge ?? (start.done ? "запущено" : stateText(item)),
     action: focus(focusOf(item, state)) ?? pageOf(mr),
-    menu: mrMenu(item, state, { starts: withStart ? startsOf(item, state) : [], hide: withHide }),
+    menu: mrMenu(item, state, { starts: withStart ? startsOf(item, state, withDraft) : [], hide: withHide }),
   });
   return failed ? [row, drop({ id: `${id}-failed`, icon: "alert-triangle", title: clip(start.title), subtitle: clip(start.detail, 190), action: focus(state.canOpen && start.session) ?? (isLong(start) ? { openView: EXTENSION } : undefined) })] : [row];
 }
@@ -533,8 +548,9 @@ function menuHint(blocks) {
 function lostBlock(lost, groups, state) {
   const inGroups = (ids, has) => ids.filter((id) => groups[id].some((item) => item.mr && has(item))).map((id) => GROUPS[id].title).join(", ");
   const starts = inGroups(lost.start, (item) => startsOf(item, state).length > 0);
+  const drafts = inGroups(lost.draft.filter((id) => !lost.start.includes(id)), (item) => localStartsOf(item, state).some(isSpareDraft));
   const hides = inGroups(lost.hide, () => true);
-  const text = [starts && `запуск сессии (${starts})`, hides && `скрытие (${hides})`].filter(Boolean).join("; ");
+  const text = [drafts && `новый чат с черновиком (${drafts})`, starts && `запуск сессии (${starts})`, hides && `скрытие (${hides})`].filter(Boolean).join("; ");
   return text ? [{ id: "lost", type: "text", text: `Не поместилось в меню: ${text}.` }] : [];
 }
 
@@ -628,13 +644,18 @@ function permissionBlock({ missing = [] }) {
   return [{ id: "permissions", type: "text", text: `Не выданы разрешения: ${missing.join(", ")}. Включить: Settings > Extensions > Моя работа.` }];
 }
 
-// The first messages of new sessions are half of the document, so the least urgent groups lose them
-// when it doesn't fit. The two short items that hide an MR go before any of them.
+// The first messages of new sessions may be half of the document, so the least urgent groups lose them
+// when it doesn't fit: first those next to a short item that sends the same task itself. The two short
+// items that hide an MR go before any start.
 const LOSE = [[], ["old"], ["old", "drafts"], ["old", "drafts", "others"]];
+const ALL = ["old", "drafts", "others", "you"];
 const LEVELS = [
-  ...LOSE.flatMap((start) => LOSE.map((hide) => ({ start, hide }))),
-  { start: ["old", "drafts", "others", "you"], hide: ["old", "drafts", "others"] },
-  { start: ["old", "drafts", "others", "you"], hide: ["old", "drafts", "others", "you"] },
+  ...LOSE.map((draft) => ({ draft, start: [], hide: [] })),
+  ...[
+    ...LOSE.flatMap((start) => LOSE.map((hide) => ({ start, hide }))),
+    { start: ALL, hide: ["old", "drafts", "others"] },
+    { start: ALL, hide: ALL },
+  ].map((lost) => ({ ...lost, draft: ALL })),
 ];
 
 /** Badge on the sidebar mode button: waiting sessions + non-hidden MRs/PRs where it is the user's turn. */
@@ -692,7 +713,7 @@ export function renderPanels(current) {
 
 function renderWork({ groups, otherPulls }, state, max) {
   const draw = (lost) => {
-    const list = Object.keys(GROUPS).flatMap((id) => groupBlock(id, groups[id], state, { withStart: !lost.start.includes(id) && id !== "hidden", withHide: !lost.hide.includes(id) }));
+    const list = Object.keys(GROUPS).flatMap((id) => groupBlock(id, groups[id], state, { withStart: !lost.start.includes(id) && id !== "hidden", withDraft: !lost.draft.includes(id), withHide: !lost.hide.includes(id) }));
     const ready = state.gitlab.data && state.sessions.data;
     return {
       schema: 1,
